@@ -82,7 +82,11 @@ fn apply_msg(app: &mut App, msg: Msg, now: i64) {
         }
         Msg::Fetched(Err(e)) => match &app.snapshot {
             Some(s) => app.status = Status::Offline(stats::relative_age(now, s.fetched_at)),
-            None => app.error = Some(e),
+            // No data to show: the error replaces the dashboard, so clear the spinner.
+            None => {
+                app.error = Some(e);
+                app.status = Status::Fresh;
+            }
         },
     }
 }
@@ -285,5 +289,6 @@ mod tests {
         apply_msg(&mut app, Msg::Fetched(Err("gh failed".into())), 2000);
         assert_eq!(app.error.as_deref(), Some("gh failed"));
         assert!(app.snapshot.is_none());
+        assert_ne!(app.status, Status::Updating);
     }
 }
