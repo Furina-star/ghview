@@ -1,3 +1,308 @@
-//! Rendering: widgets and screens drawn with ratatui.
+//! Rendering: app state and the screen picked from terminal size and tab.
 
 pub mod heatmap;
+pub mod panels;
+
+use crate::layout::{Mode, mode_for, too_small};
+use crate::model::Snapshot;
+use panels::{ACCENT, DIM};
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::Paragraph,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    Repos,
+    Activity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Updating,
+    Fresh,
+    // Holds the age of the cached data, e.g. "3h".
+    Offline(String),
+}
+
+pub struct App {
+    pub snapshot: Option<Snapshot>,
+    pub status: Status,
+    pub tab: Tab,
+    pub scroll: usize,
+    pub error: Option<String>,
+}
+
+impl App {
+    // Starts empty, loading, on the overview tab.
+    pub fn new() -> Self {
+        App {
+            snapshot: None,
+            status: Status::Updating,
+            tab: Tab::Overview,
+            scroll: 0,
+            error: None,
+        }
+    }
+}
+
+// Draws the whole screen for the current size, tab and data.
+pub fn draw(f: &mut Frame, app: &App, now: i64) {
+    let area = f.area();
+    if too_small(area.width, area.height) {
+        let msg = Paragraph::new("terminal too small (need 40x12)").alignment(Alignment::Center);
+        f.render_widget(msg, area);
+        return;
+    }
+    let [title, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let mode = mode_for(area.width);
+    draw_title(f, title, app, mode);
+
+    let Some(s) = &app.snapshot else {
+        let msg = app.error.clone().unwrap_or_else(|| "loading…".to_string());
+        f.render_widget(Paragraph::new(msg).style(Style::new().fg(DIM)), body);
+        return;
+    };
+    if mode == Mode::Compact {
+        panels::compact_card(f, body, s, now);
+        return;
+    }
+    match app.tab {
+        Tab::Overview => overview(f, body, s, now, mode),
+        Tab::Repos => panels::repos_tab(f, body, s, app.scroll),
+        Tab::Activity => panels::activity(f, body, s, now, app.scroll),
+    }
+}
+
+// Title row: name, tab hints on wide layouts, and the status marker on the right.
+fn draw_title(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
+    let accent = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+    let name = match &app.snapshot {
+        Some(s) => format!("GITHUB · {}", s.login.to_uppercase()),
+        None => "GITHUB".to_string(),
+    };
+    let mut spans = vec![Span::styled(name, accent)];
+    if mode != Mode::Compact {
+        spans.push(Span::raw("   "));
+        for (i, (label, tab)) in [
+            ("Overview", Tab::Overview),
+            ("Repos", Tab::Repos),
+            ("Activity", Tab::Activity),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let style = if tab == app.tab {
+                accent
+            } else {
+                Style::new().fg(DIM)
+            };
+            spans.push(Span::styled(format!("[{}] {label}  ", i + 1), style));
+        }
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    let status = match &app.status {
+        Status::Updating => "updating…".to_string(),
+        Status::Fresh => String::new(),
+        Status::Offline(age) => format!("offline · cached {age} ago"),
+    };
+    let right = Paragraph::new(status)
+        .style(Style::new().fg(DIM))
+        .alignment(Alignment::Right);
+    f.render_widget(right, area);
+}
+
+// Overview tab: summary + heatmap on top, then (Full) languages and repos, then activity.
+fn overview(f: &mut Frame, body: Rect, s: &Snapshot, now: i64, mode: Mode) {
+    let [top, rest] = Layout::vertical([Constraint::Length(10), Constraint::Min(0)]).areas(body);
+    let [sum, heat] = Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).areas(top);
+    panels::summary(f, sum, s, now);
+    panels::heatmap_panel(f, heat, s);
+    if mode == Mode::Full {
+        let [mid, bottom] =
+            Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(rest);
+        let [langs, repos] =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(mid);
+        panels::languages(f, langs, s);
+        panels::top_repos(f, repos, s);
+        panels::activity(f, bottom, s, now, 0);
+    } else {
+        panels::activity(f, rest, s, now, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Day, Event, RepoStat};
+    use chrono::NaiveDate;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    // Snapshot with a full year of weeks, 6 repos and 6 events (one wide, one multi-line).
+    fn sample() -> Snapshot {
+        let start = NaiveDate::from_ymd_opt(2025, 12, 7).unwrap();
+        let weeks = (0..53u64)
+            .map(|w| {
+                (0..7u64)
+                    .map(|d| Day {
+                        date: start + chrono::Days::new(w * 7 + d),
+                        count: ((w + d) % 6) as u32,
+                        level: ((w + d) % 5) as u8,
+                    })
+                    .collect()
+            })
+            .collect();
+        let langs = ["Rust", "Python", "Lua", "Shell", "Go", "C"];
+        let repos = (0..6)
+            .map(|i| RepoStat {
+                name: format!("repo-{i}"),
+                stars: i as u32,
+                language: Some(langs[i].to_string()),
+                commits_year: 10 * (i as u32 + 1),
+            })
+            .collect();
+        let texts = [
+            "pushed to main",
+            "日本語のとても長いコミットメッセージ🎉🎉🎉 に続く文章がここにある",
+            "line one\nline two",
+            "starred",
+            "opened pull request",
+            "pushed to dev",
+        ];
+        let events = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Event {
+                repo: format!("proj-{i}"),
+                text: t.to_string(),
+                at: 1_000_000 - 3600 * i as i64,
+            })
+            .collect();
+        Snapshot {
+            login: "furina-star".into(),
+            fetched_at: 1_000_000,
+            total: 242,
+            weeks,
+            repo_count: 15,
+            followers: 3,
+            stars: 2,
+            repos,
+            events,
+        }
+    }
+
+    fn empty() -> Snapshot {
+        Snapshot {
+            weeks: vec![],
+            repos: vec![],
+            events: vec![],
+            total: 0,
+            repo_count: 0,
+            followers: 0,
+            stars: 0,
+            ..sample()
+        }
+    }
+
+    fn app_with(s: Snapshot, tab: Tab) -> App {
+        App {
+            snapshot: Some(s),
+            status: Status::Fresh,
+            tab,
+            scroll: 0,
+            error: None,
+        }
+    }
+
+    // Renders at a size and returns every row of the screen joined by newlines.
+    fn render(app: &App, w: u16, h: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app, 1_000_000)).unwrap();
+        let buf = term.backend().buffer();
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn draw_compact_at_60() {
+        let out = render(&app_with(sample(), Tab::Overview), 60, 20);
+        assert!(out.contains("GITHUB"), "{out}");
+        assert!(out.contains("242"), "{out}");
+        assert!(out.contains("RECENT ACTIVITY"), "{out}");
+    }
+
+    #[test]
+    fn draw_mid_at_100() {
+        let out = render(&app_with(sample(), Tab::Overview), 100, 30);
+        assert!(out.contains("CONTRIBUTIONS"), "{out}");
+        assert!(out.contains("RECENT ACTIVITY"), "{out}");
+        assert!(out.contains("[1]"), "{out}");
+    }
+
+    #[test]
+    fn draw_full_at_140() {
+        let out = render(&app_with(sample(), Tab::Overview), 140, 40);
+        assert!(out.contains("LANGUAGES"), "{out}");
+        assert!(out.contains("TOP REPOS"), "{out}");
+    }
+
+    #[test]
+    fn draw_too_small_message() {
+        let out = render(&app_with(sample(), Tab::Overview), 30, 8);
+        assert!(out.contains("terminal too small"), "{out}");
+    }
+
+    #[test]
+    fn draw_empty_snapshot_no_panic() {
+        for (w, h) in [(40, 12), (60, 20), (100, 30), (140, 40)] {
+            for tab in [Tab::Overview, Tab::Repos, Tab::Activity] {
+                render(&app_with(empty(), tab), w, h);
+            }
+        }
+    }
+
+    #[test]
+    fn draw_all_tabs_with_data_no_panic() {
+        for (w, h) in [(40, 12), (70, 12), (100, 30), (120, 14), (200, 60)] {
+            for tab in [Tab::Overview, Tab::Repos, Tab::Activity] {
+                render(&app_with(sample(), tab), w, h);
+            }
+        }
+    }
+
+    #[test]
+    fn draw_repos_tab_lists_by_commits() {
+        let out = render(&app_with(sample(), Tab::Repos), 100, 30);
+        let hi = out.find("repo-5").expect("repo-5 shown");
+        let lo = out.find("repo-0").expect("repo-0 shown");
+        assert!(hi < lo, "{out}");
+    }
+
+    #[test]
+    fn draw_activity_single_line_per_event() {
+        let out = render(&app_with(sample(), Tab::Activity), 100, 30);
+        assert!(out.contains("line one line two"), "{out}");
+    }
+
+    #[test]
+    fn draw_without_snapshot_shows_loading() {
+        let mut app = App::new();
+        assert!(render(&app, 100, 30).contains("loading"));
+        app.error = Some("gh failed: boom".into());
+        assert!(render(&app, 100, 30).contains("gh failed: boom"));
+    }
+
+    #[test]
+    fn draw_offline_marker() {
+        let mut app = app_with(sample(), Tab::Overview);
+        app.status = Status::Offline("3h".into());
+        assert!(render(&app, 100, 30).contains("offline"));
+    }
+}
