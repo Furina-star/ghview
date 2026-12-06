@@ -38,6 +38,13 @@ fn num(v: &Value, ptr: &str) -> u32 {
     v.pointer(ptr).and_then(Value::as_u64).unwrap_or(0) as u32
 }
 
+// True for a plausible GitHub login: 1-39 ASCII letters, digits, '-' or '_'.
+pub fn valid_login(s: &str) -> bool {
+    (1..=39).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 // Returns the login argument, or the authenticated user's login from gh.
 pub fn resolve_login(arg: Option<&str>) -> Result<String> {
     match arg {
@@ -170,6 +177,20 @@ pub fn fetch(login: &str, now: i64) -> Result<Snapshot> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn valid_login_accepts_real_names() {
+        for l in ["demo", "Furina-star", "a", "user_abc", &"x".repeat(39)] {
+            assert!(super::valid_login(l), "{l}");
+        }
+    }
+
+    #[test]
+    fn valid_login_rejects_unsafe_names() {
+        for l in ["", "../x", "a/b", "a b", "a\nb", "日本", &"x".repeat(40)] {
+            assert!(!super::valid_login(l), "{l:?}");
+        }
+    }
+
     use super::*;
     use chrono::DateTime;
 

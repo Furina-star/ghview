@@ -91,6 +91,11 @@ fn apply_msg(app: &mut App, msg: Msg, now: i64) {
     }
 }
 
+// True when a refresh may start; false while a fetch is already running.
+fn should_fetch(app: &App) -> bool {
+    app.status != Status::Updating
+}
+
 // Current unix time in seconds.
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
@@ -132,9 +137,11 @@ fn run(
             TermEvent::Key(k) if k.kind == KeyEventKind::Press => match handle_key(app, k.code) {
                 Action::Quit => return Ok(()),
                 Action::Refresh => {
-                    app.status = Status::Updating;
-                    spawn_fetch(login.to_string(), tx.clone());
-                    dirty = true;
+                    if should_fetch(app) {
+                        app.status = Status::Updating;
+                        spawn_fetch(login.to_string(), tx.clone());
+                        dirty = true;
+                    }
                 }
                 Action::None => dirty = true,
             },
@@ -144,18 +151,28 @@ fn run(
     }
 }
 
+// Prints one error line and exits with status 1.
+fn die(msg: &str) -> ! {
+    eprintln!("ghview: {msg}");
+    std::process::exit(1);
+}
+
 fn main() -> Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
+    if let Some(l) = &cli.login
+        && !data::valid_login(l)
+    {
+        die(&format!("invalid GitHub login: {l:?}"));
+    }
     // The remembered login skips a network lookup before the first frame.
-    let login = match cli.login.or_else(cache::last_login) {
+    let remembered = cache::last_login().filter(|l| data::valid_login(l));
+    let login = match cli.login.or(remembered) {
         Some(l) => l,
         None => match data::resolve_login(None) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("ghview: {e:#}");
-                std::process::exit(1);
-            }
+            Ok(l) if data::valid_login(&l) => l,
+            Ok(l) => die(&format!("gh returned an invalid login: {l:?}")),
+            Err(e) => die(&format!("{e:#}")),
         },
     };
     let _ = cache::set_last_login(&login);
@@ -251,6 +268,16 @@ mod tests {
         let mut empty = app_with(None);
         handle_key(&mut empty, KeyCode::Char('j'));
         assert_eq!(empty.scroll, 0);
+    }
+
+    #[test]
+    fn refresh_blocked_while_updating() {
+        let mut app = app_with(None);
+        assert!(!should_fetch(&app));
+        app.status = Status::Fresh;
+        assert!(should_fetch(&app));
+        app.status = Status::Offline("1h".into());
+        assert!(should_fetch(&app));
     }
 
     #[test]

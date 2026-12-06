@@ -13,6 +13,7 @@ All paths and flags below were checked on this machine. No tokens are stored by 
 ## Login and data
 
 - Data comes from the GitHub CLI (`gh api graphql` plus the REST events endpoint). Check it with `gh auth status`.
+- Logins must be 1-39 characters of letters, digits, `-` or `_`; anything else exits with `invalid GitHub login`.
 - Startup error `gh not found: install GitHub CLI, then run: gh auth login`: `gh` is not on PATH.
 - Error containing `(not logged in? run: gh auth login)`: run `gh auth login`.
 - ghview remembers the last login in `~/.cache/ghview/last-login` so startup skips a network lookup. After switching gh accounts, run `ghview <login>` once or delete that file.
@@ -20,7 +21,7 @@ All paths and flags below were checked on this machine. No tokens are stored by 
 ## Cache
 
 - Snapshot cache: `~/.cache/ghview/<login>.json` (`$XDG_CACHE_HOME/ghview/` when set).
-- A snapshot older than 600 seconds is stale: the cached data draws first, then a background fetch replaces it. `r` always refetches.
+- A snapshot older than 600 seconds is stale: the cached data draws first, then a background fetch replaces it. `r` refetches, and is ignored while a fetch is already running.
 - Header shows `updating…` while fetching and `offline · cached <age> ago` when the fetch failed but a cache exists.
 - Without a cache and a failed fetch, the error text replaces the dashboard.
 - Reset everything: `rm -r ~/.cache/ghview`.
@@ -34,7 +35,7 @@ All paths and flags below were checked on this machine. No tokens are stored by 
 | 120 and up | Adds LANGUAGES and TOP REPOS panels |
 
 - Below 40 columns or 12 rows it shows `terminal too small (need 40x12)`; resize the window.
-- On narrow terminals the heatmap shows only the newest weeks that fit; the last month label can be clipped at the right edge.
+- On narrow terminals the heatmap shows only the newest weeks that fit; a month label that would not fit fully at the right edge is left out.
 - Push events read `pushed to <branch>`: the events API no longer includes commit messages.
 
 ## Development

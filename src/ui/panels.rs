@@ -122,6 +122,21 @@ fn auto_cell_w(weeks: usize, width: u16) -> u16 {
     if weeks * 2 <= width as usize { 2 } else { 1 }
 }
 
+// Month label row as text; a label that would be cut by the edge is dropped.
+fn month_row(weeks: &[Vec<Day>], cell_w: u16, width: usize) -> String {
+    let mut row = vec![' '; width];
+    for (col, name) in month_labels(weeks, cell_w) {
+        let col = col as usize;
+        if col + name.chars().count() > width {
+            continue;
+        }
+        for (i, c) in name.chars().enumerate() {
+            row[col + i] = c;
+        }
+    }
+    row.into_iter().collect()
+}
+
 // Month label row above the weekday grid, without a border.
 pub fn heatmap_view(f: &mut Frame, area: Rect, s: &Snapshot, cell_w: u16) {
     if s.weeks.is_empty() {
@@ -130,16 +145,8 @@ pub fn heatmap_view(f: &mut Frame, area: Rect, s: &Snapshot, cell_w: u16) {
     }
     let [labels, grid] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     let weeks = visible_weeks(&s.weeks, area.width, cell_w);
-    let mut row = vec![' '; area.width as usize];
-    for (col, name) in month_labels(weeks, cell_w) {
-        for (i, c) in name.chars().enumerate() {
-            if let Some(slot) = row.get_mut(col as usize + i) {
-                *slot = c;
-            }
-        }
-    }
     f.render_widget(
-        Paragraph::new(row.into_iter().collect::<String>()).style(dim()),
+        Paragraph::new(month_row(weeks, cell_w, area.width as usize)).style(dim()),
         labels,
     );
     f.render_widget(Heatmap { weeks, cell_w }, grid);
@@ -320,7 +327,35 @@ pub fn compact_card(f: &mut Frame, area: Rect, s: &Snapshot, now: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Datelike;
     use unicode_width::UnicodeWidthStr;
+
+    // One Sunday-first week starting on the given date.
+    fn week_from(y: i32, m: u32, d: u32) -> Vec<Day> {
+        let start = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        (0..7)
+            .map(|i| Day {
+                date: start + chrono::Days::new(i),
+                count: 0,
+                level: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn month_row_drops_label_cut_by_edge() {
+        // Jan at col 0, Feb at col 8 (4 weeks x 2 cols); width 10 cuts "Feb".
+        let weeks: Vec<Vec<Day>> = (0..5)
+            .map(|i| {
+                let d = NaiveDate::from_ymd_opt(2026, 1, 4).unwrap() + chrono::Days::new(i * 7);
+                week_from(d.year(), d.month(), d.day())
+            })
+            .collect();
+        let narrow = month_row(&weeks, 2, 10);
+        assert_eq!(narrow.trim_end(), "Jan");
+        let wide = month_row(&weeks, 2, 12);
+        assert_eq!(wide.trim_end(), "Jan     Feb");
+    }
 
     #[test]
     fn truncate_short_text_unchanged() {
