@@ -1,0 +1,17 @@
+{"data":{"user":{"login":"demo","followers":{"totalCount":3},"repositories":{"totalCount":15,"nodes":[
+{"name":"alpha","stargazerCount":2,"primaryLanguage":{"name":"Rust"},"defaultBranchRef":{"target":{"history":{"totalCount":88}}}},
+{"name":"beta","stargazerCount":0,"primaryLanguage":null,"defaultBranchRef":{"target":{"history":{"totalCount":12}}}},
+{"name":"empty","stargazerCount":1,"primaryLanguage":{"name":"Python"},"defaultBranchRef":null}
+]},"contributionsCollection":{"contributionCalendar":{"totalContributions":242,"weeks":[
+{"contributionDays":[
+{"date":"2026-11-29","contributionCount":0,"contributionLevel":"NONE"},
+{"date":"2026-11-30","contributionCount":3,"contributionLevel":"FIRST_QUARTILE"},
+{"date":"2026-12-01","contributionCount":5,"contributionLevel":"SECOND_QUARTILE"},
+{"date":"2026-12-02","contributionCount":9,"contributionLevel":"THIRD_QUARTILE"},
+{"date":"2026-12-03","contributionCount":14,"contributionLevel":"FOURTH_QUARTILE"},
+{"date":"2026-12-04","contributionCount":0,"contributionLevel":"NONE"},
+{"date":"2026-12-05","contributionCount":1,"contributionLevel":"FIRST_QUARTILE"}]},
+{"contributionDays":[
+{"date":"2026-12-06","contributionCount":2,"contributionLevel":"FIRST_QUARTILE"},
+{"date":"2026-12-07","contributionCount":0,"contributionLevel":"NONE"}]}
+]}}}}}
