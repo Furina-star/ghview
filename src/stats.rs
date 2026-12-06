@@ -62,7 +62,7 @@ pub fn language_shares(repos: &[RepoStat]) -> Vec<(String, u8)> {
     }
     // Count descending; BTreeMap order keeps ties alphabetical (sort is stable).
     let mut sorted: Vec<(&str, u32)> = counts.into_iter().collect();
-    sorted.sort_by(|a, b| b.1.cmp(&a.1));
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
     let pct = |n: u32| ((n as f64) * 100.0 / total as f64).round() as u8;
     let mut out: Vec<(String, u8)> = sorted
         .iter()

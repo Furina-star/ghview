@@ -7,13 +7,42 @@ use std::path::{Path, PathBuf};
 // Seconds after which a cached snapshot counts as stale.
 pub const STALE_AFTER: i64 = 600;
 
-// Cache file for a login under the user cache directory.
-pub fn cache_path(login: &str) -> PathBuf {
+// Directory holding every ghview cache file.
+fn cache_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
-    base.join("ghview").join(format!("{login}.json"))
+    base.join("ghview")
+}
+
+// Cache file for a login under the user cache directory.
+pub fn cache_path(login: &str) -> PathBuf {
+    cache_dir().join(format!("{login}.json"))
+}
+
+// Login used on the previous run, so startup can skip a network lookup.
+pub fn last_login() -> Option<String> {
+    read_last_login(&cache_dir())
+}
+
+// Remembers the login for the next run.
+pub fn set_last_login(login: &str) -> Result<()> {
+    write_last_login(&cache_dir(), login)
+}
+
+// Reads the remembered login; blank or missing gives None.
+pub fn read_last_login(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join("last-login")).ok()?;
+    let login = text.trim();
+    (!login.is_empty()).then(|| login.to_string())
+}
+
+// Writes the login, creating the directory when needed.
+pub fn write_last_login(dir: &Path, login: &str) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("last-login"), login)?;
+    Ok(())
 }
 
 // Loads the cached snapshot; corrupt or missing files give None.
@@ -88,6 +117,24 @@ mod tests {
         assert!(!is_stale(&s, 1599));
         assert!(!is_stale(&s, 1600));
         assert!(is_stale(&s, 1601));
+    }
+
+    #[test]
+    fn last_login_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_last_login(dir.path()), None);
+        write_last_login(&dir.path().join("new"), "demo").unwrap();
+        assert_eq!(
+            read_last_login(&dir.path().join("new")),
+            Some("demo".into())
+        );
+    }
+
+    #[test]
+    fn last_login_blank_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("last-login"), "  \n").unwrap();
+        assert_eq!(read_last_login(dir.path()), None);
     }
 
     #[test]
