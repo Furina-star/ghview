@@ -1,18 +1,31 @@
-//! Contribution heatmap widget: 7 weekday rows by one column group per week.
+//! Contribution calendar widget: GitHub-style squares, 7 weekday rows by one column per week.
 
 use crate::model::Day;
 use chrono::Datelike;
-use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::Widget,
+};
+
+// One square per day; the rest of the cell stays blank so squares read as separate tiles.
+pub const GLYPH: &str = "■";
+// Background behind the hovered cell, a soft ring around its square.
+pub const HOVER_BG: Color = Color::Rgb(0x3a, 0x46, 0x58);
 
 pub struct Heatmap<'a> {
     pub weeks: &'a [Vec<Day>],
     pub cell_w: u16,
+    // Mouse position in terminal cells, if any.
+    pub hover: Option<(u16, u16)>,
 }
 
 // Maps a contribution level (0..=4, higher clamps) to its palette color.
 pub fn level_color(level: u8) -> Color {
     const PALETTE: [(u8, u8, u8); 5] = [
-        (0x1b, 0x23, 0x30),
+        (0x26, 0x30, 0x3e),
         (0x24, 0x4a, 0x6b),
         (0x2f, 0x76, 0xa8),
         (0x5a, 0xa9, 0xe6),
@@ -55,9 +68,48 @@ pub fn month_labels(weeks: &[Vec<Day>], cell_w: u16) -> Vec<(u16, String)> {
     kept
 }
 
+// Day drawn at terminal cell (x, y) of a grid placed at area, if any.
+pub fn day_at(weeks: &[Vec<Day>], area: Rect, cell_w: u16, x: u16, y: u16) -> Option<&Day> {
+    if !area.contains(Position { x, y }) {
+        return None;
+    }
+    let week = weeks.get(((x - area.x) / cell_w.max(1)) as usize)?;
+    let row = (y - area.y) as u32;
+    week.iter()
+        .find(|d| d.date.weekday().num_days_from_sunday() == row)
+}
+
+// Tooltip line for one day, e.g. "12 contributions on Sat, Dec 5, 2026".
+pub fn tooltip_text(day: &Day) -> Line<'static> {
+    let count = match day.count {
+        0 => "No contributions".to_string(),
+        1 => "1 contribution".to_string(),
+        n => format!("{n} contributions"),
+    };
+    Line::from(vec![
+        Span::styled(count, Style::new().add_modifier(Modifier::BOLD)),
+        Span::raw(format!(" on {}", day.date.format("%a, %b %-d, %Y"))),
+    ])
+}
+
+// "Less ■ ■ ■ ■ ■ More" legend under the calendar.
+pub fn legend(dim: Style) -> Line<'static> {
+    let mut spans = vec![Span::styled("Less ", dim)];
+    for level in 0..=4 {
+        spans.push(Span::styled(GLYPH, Style::new().fg(level_color(level))));
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled("More", dim));
+    Line::from(spans)
+}
+
 impl Widget for Heatmap<'_> {
-    // Fills one background-colored cell per day; rows follow the weekday (Sunday first).
+    // Draws one colored square per day; rows follow the weekday (Sunday first).
     fn render(self, area: Rect, buf: &mut Buffer) {
+        let hovered = self
+            .hover
+            .and_then(|(x, y)| day_at(self.weeks, area, self.cell_w, x, y))
+            .map(|d| d.date);
         for (w, week) in self.weeks.iter().enumerate() {
             let x = area.x + w as u16 * self.cell_w;
             for day in week {
@@ -65,10 +117,19 @@ impl Widget for Heatmap<'_> {
                 if row >= area.height {
                     continue;
                 }
+                let bg = if hovered == Some(day.date) {
+                    HOVER_BG
+                } else {
+                    Color::Reset
+                };
                 for cx in x..(x + self.cell_w).min(area.right()) {
-                    buf[(cx, area.y + row)]
-                        .set_symbol(" ")
-                        .set_bg(level_color(day.level));
+                    let cell = &mut buf[(cx, area.y + row)];
+                    cell.set_bg(bg);
+                    if cx == x {
+                        cell.set_symbol(GLYPH).set_fg(level_color(day.level));
+                    } else {
+                        cell.set_symbol(" ");
+                    }
                 }
             }
         }
@@ -96,9 +157,26 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
 
+    // Renders the calendar into a w x 7 buffer.
+    fn draw(weeks: &[Vec<Day>], w: u16, hover: Option<(u16, u16)>) -> Buffer {
+        let mut term = Terminal::new(TestBackend::new(w, 7)).unwrap();
+        term.draw(|f| {
+            f.render_widget(
+                Heatmap {
+                    weeks,
+                    cell_w: 2,
+                    hover,
+                },
+                f.area(),
+            )
+        })
+        .unwrap();
+        term.backend().buffer().clone()
+    }
+
     #[test]
     fn level_color_clamps() {
-        assert_eq!(level_color(0), Color::Rgb(0x1b, 0x23, 0x30));
+        assert_eq!(level_color(0), Color::Rgb(0x26, 0x30, 0x3e));
         assert_eq!(level_color(4), Color::Rgb(0xcf, 0xe8, 0xff));
         assert_eq!(level_color(9), level_color(4));
     }
@@ -121,45 +199,62 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_renders_levels() {
+    fn heatmap_draws_squares_with_gap() {
         let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
-        let mut term = Terminal::new(TestBackend::new(10, 7)).unwrap();
-        term.draw(|f| {
-            f.render_widget(
-                Heatmap {
-                    weeks: &weeks,
-                    cell_w: 2,
-                },
-                f.area(),
-            )
-        })
-        .unwrap();
-        let buf = term.backend().buffer();
-        assert_eq!(buf[(0, 0)].bg, level_color(0));
-        assert_eq!(buf[(1, 3)].bg, level_color(3));
-        assert_eq!(buf[(2, 4)].bg, level_color(4));
-        assert_eq!(buf[(3, 4)].bg, level_color(4));
+        let buf = draw(&weeks, 4, None);
+        assert_eq!(buf[(0, 0)].symbol(), GLYPH);
+        assert_eq!(buf[(0, 0)].fg, level_color(0));
+        assert_eq!(buf[(0, 3)].fg, level_color(3));
+        assert_eq!(buf[(1, 3)].symbol(), " ");
+        assert_eq!(buf[(2, 4)].symbol(), GLYPH);
+        assert_eq!(buf[(2, 4)].fg, level_color(4));
+        assert_eq!(buf[(0, 0)].bg, Color::Reset);
     }
 
     #[test]
     fn heatmap_partial_first_week_aligns_by_weekday() {
         // Wednesday start: only rows 3..=6 hold days.
         let part: Vec<Day> = week(sunday(2026, 12, 6))[3..].to_vec();
-        let weeks = vec![part];
-        let mut term = Terminal::new(TestBackend::new(4, 7)).unwrap();
-        term.draw(|f| {
-            f.render_widget(
-                Heatmap {
-                    weeks: &weeks,
-                    cell_w: 2,
-                },
-                f.area(),
-            )
-        })
-        .unwrap();
-        let buf = term.backend().buffer();
-        assert_eq!(buf[(0, 3)].bg, level_color(3));
-        assert_ne!(buf[(0, 0)].bg, level_color(0));
+        let buf = draw(&[part], 4, None);
+        assert_eq!(buf[(0, 3)].fg, level_color(3));
+        assert_eq!(buf[(0, 0)].symbol(), " ");
+    }
+
+    #[test]
+    fn day_at_maps_cells_to_days() {
+        let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
+        let area = Rect::new(10, 5, 4, 7);
+        // Both columns of a cell hit the same day.
+        let hit = day_at(&weeks, area, 2, 12, 9).unwrap();
+        assert_eq!(hit.date, sunday(2026, 12, 10));
+        assert_eq!(day_at(&weeks, area, 2, 13, 9).unwrap().date, hit.date);
+        assert!(day_at(&weeks, area, 2, 9, 9).is_none());
+        assert!(day_at(&weeks, area, 2, 12, 12).is_none());
+        // A missing weekday in a partial week is not a hit.
+        let part = vec![week(sunday(2026, 12, 6))[3..].to_vec()];
+        assert!(day_at(&part, Rect::new(0, 0, 2, 7), 2, 0, 1).is_none());
+    }
+
+    #[test]
+    fn hovered_cell_gets_highlight() {
+        let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
+        let buf = draw(&weeks, 4, Some((3, 4)));
+        assert_eq!(buf[(2, 4)].bg, HOVER_BG);
+        assert_eq!(buf[(3, 4)].bg, HOVER_BG);
+        assert_eq!(buf[(0, 4)].bg, Color::Reset);
+    }
+
+    #[test]
+    fn tooltip_text_counts_and_date() {
+        let day = |count| Day {
+            date: sunday(2026, 12, 5),
+            count,
+            level: 1,
+        };
+        let text = |count| tooltip_text(&day(count)).to_string();
+        assert_eq!(text(0), "No contributions on Sat, Dec 5, 2026");
+        assert_eq!(text(1), "1 contribution on Sat, Dec 5, 2026");
+        assert_eq!(text(12), "12 contributions on Sat, Dec 5, 2026");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Block, BorderType, Clear, Paragraph},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +35,15 @@ pub struct App {
     pub tab: Tab,
     pub scroll: usize,
     pub error: Option<String>,
+    // Last mouse position in terminal cells; drives the calendar tooltip.
+    pub hover: Option<(u16, u16)>,
+}
+
+// Hover popup for one calendar cell; x, y is the cell's first column and row.
+pub struct Tooltip {
+    pub x: u16,
+    pub y: u16,
+    pub text: Line<'static>,
 }
 
 impl App {
@@ -46,6 +55,7 @@ impl App {
             tab: Tab::Overview,
             scroll: 0,
             error: None,
+            hover: None,
         }
     }
 }
@@ -67,15 +77,49 @@ pub fn draw(f: &mut Frame, app: &App, now: i64) {
         f.render_widget(Paragraph::new(msg).style(Style::new().fg(DIM)), body);
         return;
     };
-    if mode == Mode::Compact {
-        panels::compact_card(f, body, s, now);
-        return;
+    let tip = match (mode, app.tab) {
+        (Mode::Compact, _) => panels::compact_card(f, body, s, now, app.hover),
+        (_, Tab::Overview) => overview(f, body, s, now, mode, app.hover),
+        (_, Tab::Repos) => {
+            panels::repos_tab(f, body, s, app.scroll);
+            None
+        }
+        (_, Tab::Activity) => {
+            panels::activity(f, body, s, now, app.scroll);
+            None
+        }
+    };
+    // Drawn last so it floats above every panel.
+    if let Some(tip) = tip {
+        draw_tooltip(f, &tip);
     }
-    match app.tab {
-        Tab::Overview => overview(f, body, s, now, mode),
-        Tab::Repos => panels::repos_tab(f, body, s, app.scroll),
-        Tab::Activity => panels::activity(f, body, s, now, app.scroll),
-    }
+}
+
+// Rounded popup just above the hovered cell (below it near the top), kept on screen.
+fn draw_tooltip(f: &mut Frame, tip: &Tooltip) {
+    let screen = f.area();
+    let w = (tip.text.width() as u16 + 4).min(screen.width);
+    let h = 3.min(screen.height);
+    let x = tip
+        .x
+        .saturating_sub(w / 2)
+        .clamp(screen.x, screen.right().saturating_sub(w));
+    let y = if tip.y >= screen.y + h {
+        tip.y - h
+    } else {
+        (tip.y + 1).min(screen.bottom().saturating_sub(h))
+    };
+    let area = Rect::new(x, y, w, h);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ACCENT));
+    f.render_widget(Clear, area);
+    f.render_widget(
+        Paragraph::new(tip.text.clone())
+            .alignment(Alignment::Center)
+            .block(block),
+        area,
+    );
 }
 
 // Title row: name, tab hints on wide layouts, and the status marker on the right.
@@ -118,11 +162,19 @@ fn draw_title(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
 }
 
 // Overview tab: summary + heatmap on top, then (Full) languages and repos, then activity.
-fn overview(f: &mut Frame, body: Rect, s: &Snapshot, now: i64, mode: Mode) {
-    let [top, rest] = Layout::vertical([Constraint::Length(10), Constraint::Min(0)]).areas(body);
+fn overview(
+    f: &mut Frame,
+    body: Rect,
+    s: &Snapshot,
+    now: i64,
+    mode: Mode,
+    hover: Option<(u16, u16)>,
+) -> Option<Tooltip> {
+    // 11 rows: border, month labels, 7 weekdays, legend, border.
+    let [top, rest] = Layout::vertical([Constraint::Length(11), Constraint::Min(0)]).areas(body);
     let [sum, heat] = Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).areas(top);
     panels::summary(f, sum, s, now);
-    panels::heatmap_panel(f, heat, s);
+    let tip = panels::heatmap_panel(f, heat, s, hover);
     if mode == Mode::Full {
         let [mid, bottom] =
             Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(rest);
@@ -134,6 +186,7 @@ fn overview(f: &mut Frame, body: Rect, s: &Snapshot, now: i64, mode: Mode) {
     } else {
         panels::activity(f, rest, s, now, 0);
     }
+    tip
 }
 
 #[cfg(test)]
@@ -216,6 +269,7 @@ mod tests {
             tab,
             scroll: 0,
             error: None,
+            hover: None,
         }
     }
 
@@ -304,5 +358,60 @@ mod tests {
         let mut app = app_with(sample(), Tab::Overview);
         app.status = Status::Offline("3h".into());
         assert!(render(&app, 100, 30).contains("offline"));
+    }
+
+    #[test]
+    fn draw_full_shows_calendar_chrome() {
+        let out = render(&app_with(sample(), Tab::Overview), 140, 40);
+        for want in ["Mon", "Wed", "Fri", "Less", "More", "■"] {
+            assert!(out.contains(want), "missing {want}\n{out}");
+        }
+        assert!(!out.contains("contribution"), "{out}");
+    }
+
+    // First calendar square at or below row y, as (x, y).
+    fn find_square(app: &App, w: u16, h: u16, from_y: u16) -> (u16, u16) {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| draw(f, app, 1_000_000)).unwrap();
+        let buf = term.backend().buffer();
+        (from_y..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .find(|&p| buf[p].symbol() == "■")
+            .expect("calendar square")
+    }
+
+    #[test]
+    fn hover_on_cell_shows_tooltip() {
+        for (w, h) in [(140, 40), (100, 30), (60, 20)] {
+            let mut app = app_with(sample(), Tab::Overview);
+            app.hover = Some(find_square(&app, w, h, 0));
+            let out = render(&app, w, h);
+            assert!(out.contains("contribution"), "{w}x{h}\n{out}");
+            assert!(out.contains(", 2026") || out.contains(", 2025"), "{out}");
+        }
+    }
+
+    #[test]
+    fn hover_off_grid_or_other_tab_has_no_tooltip() {
+        let mut app = app_with(sample(), Tab::Overview);
+        app.hover = Some((0, 0));
+        assert!(!render(&app, 140, 40).contains("contribution"));
+        app.hover = Some(find_square(&app, 140, 40, 0));
+        app.tab = Tab::Activity;
+        assert!(!render(&app, 140, 40).contains("contribution"));
+    }
+
+    #[test]
+    fn tooltip_stays_on_screen_at_edges() {
+        // The calendar sits in the top rows; sweep them at every width layout.
+        for (w, h) in [(40, 12), (70, 12), (120, 14), (200, 20)] {
+            let mut app = app_with(sample(), Tab::Overview);
+            for y in 0..h.min(13) {
+                for x in (0..w).step_by(3).chain([w - 1]) {
+                    app.hover = Some((x, y));
+                    render(&app, w, h);
+                }
+            }
+        }
     }
 }

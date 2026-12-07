@@ -9,6 +9,9 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 - After code changes, re-run the install command; the symlink keeps pointing at the new binary.
 - Usage: `ghview` (logged-in gh user) or `ghview <login>`. Flags: `--help`, `--version`.
 - Keys: `1` Overview, `2` Repos, `3` Activity, `j`/`k` or arrows scroll, `r` refresh, `q`/`Esc` quit.
+- Mouse: hover a calendar square for a `N contributions on <date>` tooltip; the wheel scrolls the Repos and Activity lists.
+- ghview captures the mouse, so selecting text in the terminal needs Shift held while dragging (kitty, foot and most terminals).
+- If a crash ever leaves the terminal printing mouse codes, run `reset`.
 
 ## Login and data
 
@@ -35,7 +38,9 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 | 120 and up | Adds LANGUAGES and TOP REPOS panels |
 
 - Below 40 columns or 12 rows it shows `terminal too small (need 40x12)`; resize the window.
-- On narrow terminals the heatmap shows only the newest weeks that fit; a month label that would not fit fully at the right edge is left out.
+- The calendar draws one `■` per day with a gap after it (2 columns per week), centered in its panel, with `Mon`/`Wed`/`Fri` labels and a `Less … More` legend. Below 4 + 2 × 53 columns it drops to 1-column cells; the weekday labels hide when fewer than 20 weeks would fit.
+- On narrow terminals the calendar shows only the newest weeks that fit; a month label that would not fit fully at the right edge is left out.
+- Squares need a font with U+25A0 (`■`); JetBrains Mono, Iosevka and Nerd Fonts all have it.
 - Push events read `pushed to <branch>`: the events API no longer includes commit messages.
 
 ## Development

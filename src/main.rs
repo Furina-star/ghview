@@ -12,7 +12,13 @@ use color_eyre::eyre::Result;
 use model::Snapshot;
 use ratatui::{
     DefaultTerminal,
-    crossterm::event::{self, Event as TermEvent, KeyCode, KeyEventKind},
+    crossterm::{
+        event::{
+            self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode,
+            KeyEventKind, MouseEvent, MouseEventKind,
+        },
+        execute,
+    },
 };
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
@@ -70,6 +76,37 @@ fn handle_key(app: &mut App, key: KeyCode) -> Action {
         KeyCode::Char('q') | KeyCode::Esc => Action::Quit,
         _ => Action::None,
     }
+}
+
+// Tracks hover and maps the wheel to list scrolling; true when a redraw is needed.
+fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
+    match m.kind {
+        MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+            let pos = Some((m.column, m.row));
+            let changed = app.hover != pos;
+            app.hover = pos;
+            changed
+        }
+        MouseEventKind::ScrollDown => {
+            handle_key(app, KeyCode::Down);
+            true
+        }
+        MouseEventKind::ScrollUp => {
+            handle_key(app, KeyCode::Up);
+            true
+        }
+        _ => false,
+    }
+}
+
+// Turns mouse reporting on or off; errors are ignored since hover is optional.
+fn mouse_capture(on: bool) {
+    let mut out = std::io::stdout();
+    let _ = if on {
+        execute!(out, EnableMouseCapture)
+    } else {
+        execute!(out, DisableMouseCapture)
+    };
 }
 
 // Folds a fetch result into the app state.
@@ -133,20 +170,29 @@ fn run(
         if !event::poll(Duration::from_millis(100))? {
             continue;
         }
-        match event::read()? {
-            TermEvent::Key(k) if k.kind == KeyEventKind::Press => match handle_key(app, k.code) {
-                Action::Quit => return Ok(()),
-                Action::Refresh => {
-                    if should_fetch(app) {
-                        app.status = Status::Updating;
-                        spawn_fetch(login.to_string(), tx.clone());
-                        dirty = true;
+        // Drain every queued event so a burst of mouse moves costs one redraw.
+        loop {
+            match event::read()? {
+                TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
+                    match handle_key(app, k.code) {
+                        Action::Quit => return Ok(()),
+                        Action::Refresh => {
+                            if should_fetch(app) {
+                                app.status = Status::Updating;
+                                spawn_fetch(login.to_string(), tx.clone());
+                                dirty = true;
+                            }
+                        }
+                        Action::None => dirty = true,
                     }
                 }
-                Action::None => dirty = true,
-            },
-            TermEvent::Resize(..) => dirty = true,
-            _ => {}
+                TermEvent::Mouse(m) => dirty |= handle_mouse(app, m),
+                TermEvent::Resize(..) => dirty = true,
+                _ => {}
+            }
+            if !event::poll(Duration::ZERO)? {
+                break;
+            }
         }
     }
 }
@@ -193,9 +239,17 @@ fn main() -> Result<()> {
         spawn_fetch(login.clone(), tx.clone());
     }
 
-    // ratatui::init installs a panic hook that restores the terminal.
+    // ratatui::init installs a panic hook that restores the terminal;
+    // ours runs first so a panic also stops mouse reporting.
     let mut term = ratatui::init();
+    let restore_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        mouse_capture(false);
+        restore_hook(info);
+    }));
+    mouse_capture(true);
     let result = run(&mut term, &mut app, &login, rx, tx);
+    mouse_capture(false);
     ratatui::restore();
     result
 }
@@ -230,6 +284,42 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn mouse_move_tracks_hover_and_skips_redundant_redraws() {
+        let mut app = app_with(None);
+        assert!(handle_mouse(&mut app, mouse(MouseEventKind::Moved, 5, 7)));
+        assert_eq!(app.hover, Some((5, 7)));
+        assert!(!handle_mouse(&mut app, mouse(MouseEventKind::Moved, 5, 7)));
+        assert!(!handle_mouse(
+            &mut app,
+            mouse(
+                MouseEventKind::Down(ratatui::crossterm::event::MouseButton::Left),
+                1,
+                1
+            )
+        ));
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_lists() {
+        let mut app = app_with(Some(snap(5, 5)));
+        handle_key(&mut app, KeyCode::Char('3'));
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0));
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0));
+        assert_eq!(app.scroll, 2);
+        handle_mouse(&mut app, mouse(MouseEventKind::ScrollUp, 0, 0));
+        assert_eq!(app.scroll, 1);
     }
 
     fn app_with(s: Option<Snapshot>) -> App {
