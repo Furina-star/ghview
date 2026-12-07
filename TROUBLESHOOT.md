@@ -9,7 +9,7 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 - After code changes, re-run the install command; the symlink keeps pointing at the new binary.
 - Usage: `ghview` (logged-in gh user) or `ghview <login>`. Flags: `--help`, `--version`.
 - Keys: `1` Overview, `2` Repos, `3` Activity, `j`/`k` or arrows scroll, `r` refresh, `q`/`Esc` quit.
-- Mouse: hover a calendar square for a `N contributions on <date>` tooltip; the wheel scrolls the Repos and Activity lists.
+- Mouse: hover a calendar square to turn it white and show a `N contributions on <date>` tooltip; the wheel scrolls the Repos and Activity lists.
 - ghview captures the mouse, so selecting text in the terminal needs Shift held while dragging (kitty, foot and most terminals).
 - If a crash ever leaves the terminal printing mouse codes, run `reset`.
 

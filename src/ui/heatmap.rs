@@ -15,8 +15,9 @@ use ratatui::{
 // and a 1/3-row gap on top, so tiles read as evenly spaced squares. Kitty, foot and
 // WezTerm draw sextants themselves, pixel exact, independent of the font.
 pub const TILE: [&str; 2] = ["\u{1fb39}", "\u{1fb13}"];
-// Background behind the hovered cell, a soft ring around its square.
-pub const HOVER_BG: Color = Color::Rgb(0x3a, 0x46, 0x58);
+// Hovered tile color; recoloring the tile keeps the highlight on the square itself,
+// unlike a cell background, which would frame the tile unevenly.
+pub const HOVER_FG: Color = Color::Rgb(0xff, 0xff, 0xff);
 
 pub struct Heatmap<'a> {
     pub weeks: &'a [Vec<Day>],
@@ -121,18 +122,17 @@ impl Widget for Heatmap<'_> {
                 if row >= area.height {
                     continue;
                 }
-                let bg = if hovered == Some(day.date) {
-                    HOVER_BG
+                let fg = if hovered == Some(day.date) {
+                    HOVER_FG
                 } else {
-                    Color::Reset
+                    level_color(day.level)
                 };
-                let fg = level_color(day.level);
                 for (i, cx) in (x..(x + self.cell_w).min(area.right())).enumerate() {
                     let symbol = TILE.get(i).copied().unwrap_or(" ");
                     buf[(cx, area.y + row)]
                         .set_symbol(symbol)
                         .set_fg(fg)
-                        .set_bg(bg);
+                        .set_bg(Color::Reset);
                 }
             }
         }
@@ -249,9 +249,11 @@ mod tests {
     fn hovered_cell_gets_highlight() {
         let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
         let buf = draw(&weeks, 4, Some((3, 4)));
-        assert_eq!(buf[(2, 4)].bg, HOVER_BG);
-        assert_eq!(buf[(3, 4)].bg, HOVER_BG);
-        assert_eq!(buf[(0, 4)].bg, Color::Reset);
+        // The tile itself lights up; no background box around it.
+        assert_eq!(buf[(2, 4)].fg, HOVER_FG);
+        assert_eq!(buf[(3, 4)].fg, HOVER_FG);
+        assert_eq!(buf[(2, 4)].bg, Color::Reset);
+        assert_eq!(buf[(0, 4)].fg, level_color(4));
     }
 
     #[test]
