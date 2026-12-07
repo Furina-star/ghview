@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn draw_full_shows_calendar_chrome() {
         let out = render(&app_with(sample(), Tab::Overview), 140, 40);
-        for want in ["Mon", "Wed", "Fri", "Less", "More", "■"] {
+        for want in ["Mon", "Wed", "Fri", "Less", "More", "\u{1fb39}"] {
             assert!(out.contains(want), "missing {want}\n{out}");
         }
         assert!(!out.contains("contribution"), "{out}");
@@ -376,7 +376,7 @@ mod tests {
         let buf = term.backend().buffer();
         (from_y..h)
             .flat_map(|y| (0..w).map(move |x| (x, y)))
-            .find(|&p| buf[p].symbol() == "■")
+            .find(|&p| buf[p].symbol() == "\u{1fb39}")
             .expect("calendar square")
     }
 
@@ -413,5 +413,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn calendar_hugs_left_of_panel() {
+        let app = app_with(sample(), Tab::Overview);
+        // Panel inner starts at col 29 (28-col summary + border); gutter is 4 cols.
+        let (x, _) = find_square(&app, 236, 16, 0);
+        assert_eq!(x, 29 + 4);
     }
 }

@@ -121,14 +121,8 @@ pub fn summary(f: &mut Frame, area: Rect, s: &Snapshot, now: i64) {
 // Columns of the weekday label gutter ("Mon " etc.) left of the calendar.
 const GUTTER: u16 = 4;
 
-// Picks 2-column cells when the full year plus the gutter fits at that size, else 1.
-fn auto_cell_w(weeks: usize, width: u16) -> u16 {
-    if weeks * 2 + GUTTER as usize <= width as usize {
-        2
-    } else {
-        1
-    }
-}
+// Columns per week: one sextant tile plus its built-in gap.
+const CELL_W: u16 = 2;
 
 // Month label row as text; a label that would be cut by the edge is dropped.
 fn month_row(weeks: &[Vec<Day>], cell_w: u16, width: usize) -> String {
@@ -145,15 +139,15 @@ fn month_row(weeks: &[Vec<Day>], cell_w: u16, width: usize) -> String {
     row.into_iter().collect()
 }
 
-// Calendar with month labels, weekday labels and a legend, centered in area.
+// Calendar with month labels, weekday labels and a legend, left-aligned in area.
 // Returns the tooltip for the hovered day so the caller can draw it on top of everything.
 pub fn heatmap_view(
     f: &mut Frame,
     area: Rect,
     s: &Snapshot,
-    cell_w: u16,
     hover: Option<(u16, u16)>,
 ) -> Option<Tooltip> {
+    let cell_w = CELL_W;
     if s.weeks.is_empty() {
         f.render_widget(Paragraph::new("no data").style(dim()), area);
         return None;
@@ -166,7 +160,7 @@ pub fn heatmap_view(
     };
     let weeks = visible_weeks(&s.weeks, area.width - gutter, cell_w);
     let grid_w = weeks.len() as u16 * cell_w;
-    let left = area.x + (area.width - gutter - grid_w) / 2;
+    let left = area.x;
     let gx = left + gutter;
     let [labels, grid, foot] = Layout::vertical([
         Constraint::Length(1),
@@ -199,9 +193,9 @@ pub fn heatmap_view(
         },
         grid,
     );
-    // Legend right-aligned under the grid; the trailing cell gap is trimmed.
+    // Legend right-aligned under the grid.
     if foot.height > 0 {
-        let at = Rect::new(left, foot.y, gutter + grid_w.saturating_sub(1), 1);
+        let at = Rect::new(left, foot.y, gutter + grid_w, 1);
         f.render_widget(
             Paragraph::new(legend(dim())).alignment(Alignment::Right),
             at,
@@ -226,7 +220,7 @@ pub fn heatmap_panel(
     let block = panel("CONTRIBUTIONS · LAST YEAR");
     let inner = block.inner(area);
     f.render_widget(block, area);
-    heatmap_view(f, inner, s, auto_cell_w(s.weeks.len(), inner.width), hover)
+    heatmap_view(f, inner, s, hover)
 }
 
 // Language share bars.
@@ -377,7 +371,7 @@ pub fn compact_card(
         Constraint::Length(24),
     ])
     .areas(top);
-    let tip = heatmap_view(f, heat, s, 2, hover);
+    let tip = heatmap_view(f, heat, s, hover);
     // Summary starts below the month label row so it lines up with the grid.
     let sum = Rect {
         y: sum.y + 1,

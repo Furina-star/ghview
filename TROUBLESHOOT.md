@@ -38,9 +38,10 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 | 120 and up | Adds LANGUAGES and TOP REPOS panels |
 
 - Below 40 columns or 12 rows it shows `terminal too small (need 40x12)`; resize the window.
-- The calendar draws one `■` per day with a gap after it (2 columns per week), centered in its panel, with `Mon`/`Wed`/`Fri` labels and a `Less … More` legend. Below 4 + 2 × 53 columns it drops to 1-column cells; the weekday labels hide when fewer than 20 weeks would fit.
+- The calendar draws each day as a 2-column tile built from sextant blocks (U+1FB39 + U+1FB13), left-aligned in its panel, with `Mon`/`Wed`/`Fri` labels and a `Less … More` legend. The tile leaves a small gap on its right and top, so days read as evenly spaced squares. The weekday labels hide when fewer than 20 weeks would fit.
 - On narrow terminals the calendar shows only the newest weeks that fit; a month label that would not fit fully at the right edge is left out.
-- Squares need a font with U+25A0 (`■`); JetBrains Mono, Iosevka and Nerd Fonts all have it.
+- Tiles look broken or show boxes: the terminal lacks sextant support. kitty, foot and WezTerm draw them natively; elsewhere use a font with Symbols for Legacy Computing (e.g. Iosevka, Cascadia Code).
+- Empty days use a light slate (`#333d4d`) so they stay visible over a translucent terminal background.
 - Push events read `pushed to <branch>`: the events API no longer includes commit messages.
 
 ## Development

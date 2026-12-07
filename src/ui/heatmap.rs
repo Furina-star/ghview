@@ -10,8 +10,11 @@ use ratatui::{
     widgets::Widget,
 };
 
-// One square per day; the rest of the cell stays blank so squares read as separate tiles.
-pub const GLYPH: &str = "■";
+// Two-column day tile from sextants (2x3 sub-blocks per column): the lower two thirds of
+// column one plus the left half of column two. That leaves a 1/4-cell gap on the right
+// and a 1/3-row gap on top, so tiles read as evenly spaced squares. Kitty, foot and
+// WezTerm draw sextants themselves, pixel exact, independent of the font.
+pub const TILE: [&str; 2] = ["\u{1fb39}", "\u{1fb13}"];
 // Background behind the hovered cell, a soft ring around its square.
 pub const HOVER_BG: Color = Color::Rgb(0x3a, 0x46, 0x58);
 
@@ -25,7 +28,7 @@ pub struct Heatmap<'a> {
 // Maps a contribution level (0..=4, higher clamps) to its palette color.
 pub fn level_color(level: u8) -> Color {
     const PALETTE: [(u8, u8, u8); 5] = [
-        (0x26, 0x30, 0x3e),
+        (0x33, 0x3d, 0x4d),
         (0x24, 0x4a, 0x6b),
         (0x2f, 0x76, 0xa8),
         (0x5a, 0xa9, 0xe6),
@@ -92,19 +95,20 @@ pub fn tooltip_text(day: &Day) -> Line<'static> {
     ])
 }
 
-// "Less ■ ■ ■ ■ ■ More" legend under the calendar.
+// "Less" + one tile per level + "More" legend under the calendar.
 pub fn legend(dim: Style) -> Line<'static> {
     let mut spans = vec![Span::styled("Less ", dim)];
     for level in 0..=4 {
-        spans.push(Span::styled(GLYPH, Style::new().fg(level_color(level))));
-        spans.push(Span::raw(" "));
+        for g in TILE {
+            spans.push(Span::styled(g, Style::new().fg(level_color(level))));
+        }
     }
     spans.push(Span::styled("More", dim));
     Line::from(spans)
 }
 
 impl Widget for Heatmap<'_> {
-    // Draws one colored square per day; rows follow the weekday (Sunday first).
+    // Draws one colored tile per day; rows follow the weekday (Sunday first).
     fn render(self, area: Rect, buf: &mut Buffer) {
         let hovered = self
             .hover
@@ -122,14 +126,13 @@ impl Widget for Heatmap<'_> {
                 } else {
                     Color::Reset
                 };
-                for cx in x..(x + self.cell_w).min(area.right()) {
-                    let cell = &mut buf[(cx, area.y + row)];
-                    cell.set_bg(bg);
-                    if cx == x {
-                        cell.set_symbol(GLYPH).set_fg(level_color(day.level));
-                    } else {
-                        cell.set_symbol(" ");
-                    }
+                let fg = level_color(day.level);
+                for (i, cx) in (x..(x + self.cell_w).min(area.right())).enumerate() {
+                    let symbol = TILE.get(i).copied().unwrap_or(" ");
+                    buf[(cx, area.y + row)]
+                        .set_symbol(symbol)
+                        .set_fg(fg)
+                        .set_bg(bg);
                 }
             }
         }
@@ -175,8 +178,14 @@ mod tests {
     }
 
     #[test]
+    fn tile_glyphs_are_one_column_each() {
+        use unicode_width::UnicodeWidthStr;
+        assert_eq!(TILE.map(|g| g.width()), [1, 1]);
+    }
+
+    #[test]
     fn level_color_clamps() {
-        assert_eq!(level_color(0), Color::Rgb(0x26, 0x30, 0x3e));
+        assert_eq!(level_color(0), Color::Rgb(0x33, 0x3d, 0x4d));
         assert_eq!(level_color(4), Color::Rgb(0xcf, 0xe8, 0xff));
         assert_eq!(level_color(9), level_color(4));
     }
@@ -202,12 +211,13 @@ mod tests {
     fn heatmap_draws_squares_with_gap() {
         let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
         let buf = draw(&weeks, 4, None);
-        assert_eq!(buf[(0, 0)].symbol(), GLYPH);
+        // Both columns carry the tile in the same color; the gap is inside the glyphs.
+        assert_eq!(buf[(0, 0)].symbol(), TILE[0]);
+        assert_eq!(buf[(1, 0)].symbol(), TILE[1]);
         assert_eq!(buf[(0, 0)].fg, level_color(0));
-        assert_eq!(buf[(0, 3)].fg, level_color(3));
-        assert_eq!(buf[(1, 3)].symbol(), " ");
-        assert_eq!(buf[(2, 4)].symbol(), GLYPH);
-        assert_eq!(buf[(2, 4)].fg, level_color(4));
+        assert_eq!(buf[(1, 3)].fg, level_color(3));
+        assert_eq!(buf[(2, 4)].symbol(), TILE[0]);
+        assert_eq!(buf[(3, 4)].fg, level_color(4));
         assert_eq!(buf[(0, 0)].bg, Color::Reset);
     }
 
