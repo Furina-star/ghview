@@ -12,3 +12,7 @@ Needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). No t
 Keys: `1` `2` `3` switch tabs, `j`/`k` scroll, `r` refresh, `q` quit.
 
 Install: `cargo install --path . --locked`. See [TROUBLESHOOT.md](TROUBLESHOOT.md) for details.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

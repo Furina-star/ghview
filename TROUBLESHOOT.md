@@ -1,11 +1,11 @@
 # ghview troubleshooting
 
-All paths and flags below were checked on this machine. No tokens are stored by ghview.
+All paths and flags below were verified on Linux. No tokens are stored by ghview.
 
 ## Install and run
 
-- Build and install: `cargo install --path ~/Projects/ghview --locked` (binary lands in `~/.cargo/bin/ghview`).
-- `~/.cargo/bin` is not on PATH here, so `~/.local/bin/ghview` is a symlink to it: `ln -sf ~/.cargo/bin/ghview ~/.local/bin/ghview`.
+- Build and install from the repo root: `cargo install --path . --locked` (binary lands in `~/.cargo/bin/ghview`).
+- If `~/.cargo/bin` is not on PATH, symlink the binary into a PATH directory: `ln -sf ~/.cargo/bin/ghview ~/.local/bin/ghview`.
 - After code changes, re-run the install command; the symlink keeps pointing at the new binary.
 - Usage: `ghview` (logged-in gh user) or `ghview <login>`. Flags: `--help`, `--version`.
 - Keys: `1` Overview, `2` Repos, `3` Activity, `j`/`k` or arrows scroll, `r` refresh, `q`/`Esc` quit.

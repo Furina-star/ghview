@@ -2,6 +2,12 @@
 name = "ghview"
 version = "0.1.0"
 edition = "2024"
+description = "Terminal dashboard of your GitHub contributions"
+license = "MIT"
+repository = "https://github.com/Furina-star/ghview"
+readme = "README.md"
+keywords = ["github", "tui", "ratatui", "contributions", "cli"]
+categories = ["command-line-utilities"]
 
 [dependencies]
 chrono = { version = "0.4.45", features = ["serde"] }
