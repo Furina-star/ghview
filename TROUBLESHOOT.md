@@ -8,7 +8,7 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 - If `~/.cargo/bin` is not on PATH, symlink the binary into a PATH directory: `ln -sf ~/.cargo/bin/ghview ~/.local/bin/ghview`.
 - After code changes, re-run the install command; the symlink keeps pointing at the new binary.
 - Usage: `ghview` (logged-in gh user) or `ghview <login>`. Flags: `--help`, `--version`.
-- Keys: `1` Overview, `2` Repos, `3` Activity, `j`/`k` or arrows scroll, `r` refresh, `q`/`Esc` quit.
+- Keys: `1` Overview, `2` Repos, `3` Activity, `j`/`k` or arrows scroll, `r` refresh, `q`/`Esc`/`Ctrl+C` quit.
 - Mouse: hover a calendar square to turn it white and show a `N contributions on <date>` tooltip; the wheel scrolls the Repos and Activity lists.
 - ghview captures the mouse, so selecting text in the terminal needs Shift held while dragging (kitty, foot and most terminals).
 - If a crash ever leaves the terminal printing mouse codes, run `reset`.
@@ -23,7 +23,7 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 
 ## Cache
 
-- Snapshot cache: `~/.cache/ghview/<login>.json` (`$XDG_CACHE_HOME/ghview/` when set).
+- Snapshot cache: `~/.cache/ghview/<login>.json` (`$XDG_CACHE_HOME/ghview/` when set); login filenames are lowercased (case-insensitive, with fallback read for legacy mixed-case files).
 - A snapshot older than 600 seconds is stale: the cached data draws first, then a background fetch replaces it. `r` refetches, and is ignored while a fetch is already running.
 - Header shows `updating…` while fetching and `offline · cached <age> ago` when the fetch failed but a cache exists.
 - Without a cache and a failed fetch, the error text replaces the dashboard.
@@ -42,6 +42,7 @@ All paths and flags below were verified on Linux. No tokens are stored by ghview
 - On narrow terminals the calendar shows only the newest weeks that fit; a month label that would not fit fully at the right edge is left out.
 - Tiles look broken or show boxes: the terminal lacks sextant support. kitty, foot and WezTerm draw them natively; elsewhere use a font with Symbols for Legacy Computing (e.g. Iosevka, Cascadia Code).
 - Empty days use a light slate (`#333d4d`) so they stay visible over a translucent terminal background.
+- The LANGUAGES panel draws slim lower-half bars (`▄`) with GitHub Linguist colors (using built-in fallbacks for cached snapshots) over a subtle `#333d4d` track.
 - Push events read `pushed to <branch>`: the events API no longer includes commit messages.
 
 ## Development
