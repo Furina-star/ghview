@@ -15,7 +15,7 @@ use ratatui::{
     crossterm::{
         event::{
             self, DisableMouseCapture, EnableMouseCapture, Event as TermEvent, KeyCode,
-            KeyEventKind, MouseEvent, MouseEventKind,
+            KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
         },
         execute,
     },
@@ -40,12 +40,16 @@ pub enum Msg {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     None,
+    Redraw,
     Quit,
     Refresh,
 }
 
 // Maps a key to a state change on the app and the action for the loop.
-fn handle_key(app: &mut App, key: KeyCode) -> Action {
+fn handle_key(app: &mut App, key: KeyCode, mods: KeyModifiers) -> Action {
+    if mods.contains(KeyModifiers::CONTROL) && key == KeyCode::Char('c') {
+        return Action::Quit;
+    }
     let tab = match key {
         KeyCode::Char('1') => Some(Tab::Overview),
         KeyCode::Char('2') => Some(Tab::Repos),
@@ -53,9 +57,14 @@ fn handle_key(app: &mut App, key: KeyCode) -> Action {
         _ => None,
     };
     if let Some(tab) = tab {
+        let changed = app.tab != tab || app.scroll != 0;
         app.tab = tab;
         app.scroll = 0;
-        return Action::None;
+        return if changed {
+            Action::Redraw
+        } else {
+            Action::None
+        };
     }
     match key {
         KeyCode::Char('j') | KeyCode::Down => {
@@ -65,12 +74,22 @@ fn handle_key(app: &mut App, key: KeyCode) -> Action {
                 (Some(s), Tab::Activity) => s.events.len(),
                 _ => 0,
             };
+            let prev = app.scroll;
             app.scroll = (app.scroll + 1).min(len.saturating_sub(1));
-            Action::None
+            if app.scroll != prev {
+                Action::Redraw
+            } else {
+                Action::None
+            }
         }
         KeyCode::Char('k') | KeyCode::Up => {
+            let prev = app.scroll;
             app.scroll = app.scroll.saturating_sub(1);
-            Action::None
+            if app.scroll != prev {
+                Action::Redraw
+            } else {
+                Action::None
+            }
         }
         KeyCode::Char('r') => Action::Refresh,
         KeyCode::Char('q') | KeyCode::Esc => Action::Quit,
@@ -88,12 +107,10 @@ fn handle_mouse(app: &mut App, m: MouseEvent) -> bool {
             changed
         }
         MouseEventKind::ScrollDown => {
-            handle_key(app, KeyCode::Down);
-            true
+            handle_key(app, KeyCode::Down, KeyModifiers::NONE) == Action::Redraw
         }
         MouseEventKind::ScrollUp => {
-            handle_key(app, KeyCode::Up);
-            true
+            handle_key(app, KeyCode::Up, KeyModifiers::NONE) == Action::Redraw
         }
         _ => false,
     }
@@ -159,13 +176,13 @@ fn run(
 ) -> Result<()> {
     let mut dirty = true;
     loop {
-        if dirty {
-            term.draw(|f| ui::draw(f, app, now()))?;
-            dirty = false;
-        }
         while let Ok(msg) = rx.try_recv() {
             apply_msg(app, msg, now());
             dirty = true;
+        }
+        if dirty {
+            term.draw(|f| ui::draw(f, app, now()))?;
+            dirty = false;
         }
         if !event::poll(Duration::from_millis(100))? {
             continue;
@@ -174,7 +191,7 @@ fn run(
         loop {
             match event::read()? {
                 TermEvent::Key(k) if k.kind == KeyEventKind::Press => {
-                    match handle_key(app, k.code) {
+                    match handle_key(app, k.code, k.modifiers) {
                         Action::Quit => return Ok(()),
                         Action::Refresh => {
                             if should_fetch(app) {
@@ -183,7 +200,8 @@ fn run(
                                 dirty = true;
                             }
                         }
-                        Action::None => dirty = true,
+                        Action::Redraw => dirty = true,
+                        Action::None => {}
                     }
                 }
                 TermEvent::Mouse(m) => dirty |= handle_mouse(app, m),
@@ -314,7 +332,7 @@ mod tests {
     #[test]
     fn mouse_wheel_scrolls_lists() {
         let mut app = app_with(Some(snap(5, 5)));
-        handle_key(&mut app, KeyCode::Char('3'));
+        handle_key(&mut app, KeyCode::Char('3'), KeyModifiers::NONE);
         handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0));
         handle_mouse(&mut app, mouse(MouseEventKind::ScrollDown, 0, 0));
         assert_eq!(app.scroll, 2);
@@ -332,31 +350,44 @@ mod tests {
     fn keys_switch_tabs_and_reset_scroll() {
         let mut app = app_with(Some(snap(5, 5)));
         app.scroll = 3;
-        assert_eq!(handle_key(&mut app, KeyCode::Char('2')), Action::None);
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE),
+            Action::Redraw
+        );
         assert_eq!((app.tab, app.scroll), (Tab::Repos, 0));
-        handle_key(&mut app, KeyCode::Char('3'));
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE),
+            Action::None
+        );
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('3'), KeyModifiers::NONE),
+            Action::Redraw
+        );
         assert_eq!(app.tab, Tab::Activity);
-        handle_key(&mut app, KeyCode::Char('1'));
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('1'), KeyModifiers::NONE),
+            Action::Redraw
+        );
         assert_eq!(app.tab, Tab::Overview);
     }
 
     #[test]
     fn scroll_never_negative() {
         let mut app = app_with(Some(snap(5, 5)));
-        handle_key(&mut app, KeyCode::Char('k'));
+        handle_key(&mut app, KeyCode::Char('k'), KeyModifiers::NONE);
         assert_eq!(app.scroll, 0);
     }
 
     #[test]
     fn scroll_clamped_to_list_len() {
         let mut app = app_with(Some(snap(5, 3)));
-        handle_key(&mut app, KeyCode::Char('3'));
+        handle_key(&mut app, KeyCode::Char('3'), KeyModifiers::NONE);
         for _ in 0..10 {
-            handle_key(&mut app, KeyCode::Char('j'));
+            handle_key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
         }
         assert_eq!(app.scroll, 2);
         let mut empty = app_with(None);
-        handle_key(&mut empty, KeyCode::Char('j'));
+        handle_key(&mut empty, KeyCode::Char('j'), KeyModifiers::NONE);
         assert_eq!(empty.scroll, 0);
     }
 
@@ -373,14 +404,63 @@ mod tests {
     #[test]
     fn r_requests_refresh() {
         let mut app = app_with(None);
-        assert_eq!(handle_key(&mut app, KeyCode::Char('r')), Action::Refresh);
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE),
+            Action::Refresh
+        );
     }
 
     #[test]
     fn q_and_esc_quit() {
         let mut app = app_with(None);
-        assert_eq!(handle_key(&mut app, KeyCode::Char('q')), Action::Quit);
-        assert_eq!(handle_key(&mut app, KeyCode::Esc), Action::Quit);
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE),
+            Action::Quit
+        );
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Esc, KeyModifiers::NONE),
+            Action::Quit
+        );
+    }
+
+    #[test]
+    fn ctrl_c_quits() {
+        let mut app = app_with(None);
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL),
+            Action::Quit
+        );
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn unhandled_key_skips_redraw() {
+        let mut app = app_with(Some(snap(5, 5)));
+        assert_eq!(
+            handle_key(&mut app, KeyCode::Char('x'), KeyModifiers::NONE),
+            Action::None
+        );
+    }
+
+    #[test]
+    fn mouse_wheel_skips_redraw_when_scroll_unchanged() {
+        let mut app = app_with(Some(snap(5, 5)));
+        assert!(!handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::ScrollDown, 0, 0)
+        ));
+        handle_key(&mut app, KeyCode::Char('3'), KeyModifiers::NONE);
+        assert!(!handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::ScrollUp, 0, 0)
+        ));
+        assert!(handle_mouse(
+            &mut app,
+            mouse(MouseEventKind::ScrollDown, 0, 0)
+        ));
     }
 
     #[test]
