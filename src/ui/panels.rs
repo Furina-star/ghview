@@ -71,7 +71,13 @@ fn panel(title: &str) -> Block<'_> {
 
 // Newest calendar day, or the date of `now` when there is no calendar.
 fn today(s: &Snapshot, now: i64) -> NaiveDate {
-    let last = s.weeks.iter().rev().flatten().next().map(|d| d.date);
+    let last = s
+        .weeks
+        .iter()
+        .rev()
+        .flat_map(|w| w.iter().rev())
+        .next()
+        .map(|d| d.date);
     last.unwrap_or_else(|| {
         DateTime::from_timestamp(now, 0)
             .unwrap_or_default()
@@ -447,5 +453,39 @@ mod tests {
     #[test]
     fn truncate_zero_width_is_empty() {
         assert_eq!(truncate("abc", 0), "");
+    }
+
+    #[test]
+    fn today_uses_latest_day_in_last_week() {
+        let mut s = Snapshot {
+            login: "demo".into(),
+            fetched_at: 0,
+            total: 5,
+            weeks: vec![vec![
+                Day {
+                    date: NaiveDate::from_ymd_opt(2026, 12, 6).unwrap(),
+                    count: 0,
+                    level: 0,
+                },
+                Day {
+                    date: NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(),
+                    count: 2,
+                    level: 1,
+                },
+                Day {
+                    date: NaiveDate::from_ymd_opt(2026, 12, 8).unwrap(),
+                    count: 3,
+                    level: 2,
+                },
+            ]],
+            repo_count: 0,
+            followers: 0,
+            stars: 0,
+            repos: vec![],
+            events: vec![],
+        };
+        assert_eq!(today(&s, 0), NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+        s.weeks.push(vec![]);
+        assert_eq!(today(&s, 0), NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
     }
 }
