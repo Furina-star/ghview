@@ -164,7 +164,7 @@ fn event_from(e: &Value) -> Event {
     }
 }
 
-// Runs both gh calls and merges them into one Snapshot.
+// Runs both gh calls concurrently and merges them into one Snapshot.
 pub fn fetch(login: &str, now: i64) -> Result<Snapshot> {
     let since = DateTime::from_timestamp(now - 365 * 86_400, 0)
         .ok_or_else(|| eyre!("bad timestamp"))?
@@ -172,12 +172,21 @@ pub fn fetch(login: &str, now: i64) -> Result<Snapshot> {
     let query = format!("query={QUERY}");
     let login_arg = format!("login={login}");
     let since_arg = format!("since={since}");
-    let graphql = gh(&[
-        "api", "graphql", "-f", &query, "-f", &login_arg, "-f", &since_arg,
-    ])?;
-    let events = gh(&["api", &format!("users/{login}/events?per_page=30")])?;
-    let mut snap = parse_graphql(&graphql, now)?;
-    snap.events = parse_events(&events)?;
+    let events_path = format!("users/{login}/events?per_page=30");
+
+    let (graphql, events) = std::thread::scope(|s| {
+        let ev_handle = s.spawn(|| gh(&["api", &events_path]));
+        let gql_res = gh(&[
+            "api", "graphql", "-f", &query, "-f", &login_arg, "-f", &since_arg,
+        ]);
+        let ev_res = ev_handle
+            .join()
+            .unwrap_or_else(|_| Err(eyre!("events thread panicked")));
+        (gql_res, ev_res)
+    });
+
+    let mut snap = parse_graphql(&graphql?, now)?;
+    snap.events = parse_events(&events?)?;
     Ok(snap)
 }
 

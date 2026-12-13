@@ -130,7 +130,7 @@ fn mouse_capture(on: bool) {
 fn apply_msg(app: &mut App, msg: Msg, now: i64) {
     match msg {
         Msg::Fetched(Ok(snapshot)) => {
-            app.snapshot = Some(snapshot);
+            app.set_snapshot(snapshot, now);
             app.status = Status::Fresh;
             app.error = None;
         }
@@ -242,11 +242,11 @@ fn main() -> Result<()> {
     let _ = cache::set_last_login(&login);
 
     let mut app = App::new();
-    app.snapshot = cache::load(&login);
-    let needs_fetch = app
-        .snapshot
-        .as_ref()
-        .is_none_or(|s| cache::is_stale(s, now()));
+    let t = now();
+    if let Some(s) = cache::load(&login) {
+        app.set_snapshot(s, t);
+    }
+    let needs_fetch = app.snapshot.as_ref().is_none_or(|s| cache::is_stale(s, t));
     app.status = if needs_fetch {
         Status::Updating
     } else {

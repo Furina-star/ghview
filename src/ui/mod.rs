@@ -5,6 +5,7 @@ pub mod panels;
 
 use crate::layout::{Mode, mode_for, too_small};
 use crate::model::Snapshot;
+use crate::stats::DerivedStats;
 use panels::{ACCENT, DIM};
 use ratatui::{
     Frame,
@@ -13,6 +14,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Clear, Paragraph},
 };
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -31,6 +33,7 @@ pub enum Status {
 
 pub struct App {
     pub snapshot: Option<Snapshot>,
+    pub derived: Option<DerivedStats>,
     pub status: Status,
     pub tab: Tab,
     pub scroll: usize,
@@ -51,12 +54,19 @@ impl App {
     pub fn new() -> Self {
         App {
             snapshot: None,
+            derived: None,
             status: Status::Updating,
             tab: Tab::Overview,
             scroll: 0,
             error: None,
             hover: None,
         }
+    }
+
+    // Stores a snapshot and precomputes its derived stats once.
+    pub fn set_snapshot(&mut self, s: Snapshot, now: i64) {
+        self.derived = Some(DerivedStats::from_snapshot(&s, now));
+        self.snapshot = Some(s);
     }
 }
 
@@ -77,11 +87,15 @@ pub fn draw(f: &mut Frame, app: &App, now: i64) {
         f.render_widget(Paragraph::new(msg).style(Style::new().fg(DIM)), body);
         return;
     };
+    let derived = match &app.derived {
+        Some(d) => Cow::Borrowed(d),
+        None => Cow::Owned(DerivedStats::from_snapshot(s, now)),
+    };
     let tip = match (mode, app.tab) {
-        (Mode::Compact, _) => panels::compact_card(f, body, s, now, app.hover),
-        (_, Tab::Overview) => overview(f, body, s, now, mode, app.hover),
+        (Mode::Compact, _) => panels::compact_card(f, body, s, &derived, now, app.hover),
+        (_, Tab::Overview) => overview(f, body, s, &derived, now, mode, app.hover),
         (_, Tab::Repos) => {
-            panels::repos_tab(f, body, s, app.scroll);
+            panels::repos_tab(f, body, s, &derived, app.scroll);
             None
         }
         (_, Tab::Activity) => {
@@ -166,6 +180,7 @@ fn overview(
     f: &mut Frame,
     body: Rect,
     s: &Snapshot,
+    d: &DerivedStats,
     now: i64,
     mode: Mode,
     hover: Option<(u16, u16)>,
@@ -173,15 +188,15 @@ fn overview(
     // 11 rows: border, month labels, 7 weekdays, legend, border.
     let [top, rest] = Layout::vertical([Constraint::Length(11), Constraint::Min(0)]).areas(body);
     let [sum, heat] = Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).areas(top);
-    panels::summary(f, sum, s, now);
+    panels::summary(f, sum, s, d);
     let tip = panels::heatmap_panel(f, heat, s, hover);
     if mode == Mode::Full {
         let [mid, bottom] =
             Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(rest);
         let [langs, repos] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(mid);
-        panels::languages(f, langs, s);
-        panels::top_repos(f, repos, s);
+        panels::languages(f, langs, d);
+        panels::top_repos(f, repos, s, d);
         panels::activity(f, bottom, s, now, 0);
     } else {
         panels::activity(f, rest, s, now, 0);
@@ -264,14 +279,11 @@ mod tests {
     }
 
     fn app_with(s: Snapshot, tab: Tab) -> App {
-        App {
-            snapshot: Some(s),
-            status: Status::Fresh,
-            tab,
-            scroll: 0,
-            error: None,
-            hover: None,
-        }
+        let mut app = App::new();
+        app.set_snapshot(s, 1_000_000);
+        app.status = Status::Fresh;
+        app.tab = tab;
+        app
     }
 
     // Renders at a size and returns every row of the screen joined by newlines.

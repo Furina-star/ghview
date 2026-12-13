@@ -1,10 +1,63 @@
 //! Pure derivations from a contribution calendar and repo list.
 
-use crate::model::{Day, RepoStat};
-use chrono::{Datelike, NaiveDate, Weekday};
+use crate::model::{Day, RepoStat, Snapshot};
+use chrono::{DateTime, Datelike, NaiveDate, Weekday};
 use std::collections::BTreeMap;
 
-// Returns (best, current) streak lengths; days ascending by date.
+// Precomputed dashboard metrics cached on App so hover/scroll redraws avoid re-sorting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedStats {
+    pub best_streak: u32,
+    pub current_streak: u32,
+    pub busiest: Option<(Weekday, u32)>,
+    pub languages: Vec<LanguageShare>,
+    pub repos_by_commits: Vec<usize>,
+}
+
+// Newest calendar day, or the date of `now` when the calendar is empty.
+pub fn latest_day(s: &Snapshot, now: i64) -> NaiveDate {
+    s.weeks
+        .iter()
+        .rev()
+        .flat_map(|w| w.iter().rev())
+        .next()
+        .map(|d| d.date)
+        .unwrap_or_else(|| {
+            DateTime::from_timestamp(now, 0)
+                .unwrap_or_default()
+                .date_naive()
+        })
+}
+
+impl DerivedStats {
+    // Computes all derived dashboard metrics once per snapshot load.
+    pub fn from_snapshot(s: &Snapshot, now: i64) -> Self {
+        let total_days = s.weeks.iter().map(Vec::len).sum();
+        let mut days = Vec::with_capacity(total_days);
+        for w in &s.weeks {
+            days.extend(w.iter().cloned());
+        }
+        let (best_streak, current_streak) = streaks(&days, latest_day(s, now));
+        let busiest = busiest(&days);
+        let languages = language_shares(&s.repos);
+        let mut repos_by_commits: Vec<usize> = (0..s.repos.len()).collect();
+        repos_by_commits.sort_by(|&a, &b| {
+            s.repos[b]
+                .commits_year
+                .cmp(&s.repos[a].commits_year)
+                .then(s.repos[a].name.cmp(&s.repos[b].name))
+        });
+        Self {
+            best_streak,
+            current_streak,
+            busiest,
+            languages,
+            repos_by_commits,
+        }
+    }
+}
+
+// Returns (best, current) streak lengths in O(N); days ascending by date.
 pub fn streaks(days: &[Day], today: NaiveDate) -> (u32, u32) {
     // Best: longest run of consecutive dates with contributions.
     let (mut best, mut run) = (0u32, 0u32);
@@ -20,14 +73,27 @@ pub fn streaks(days: &[Day], today: NaiveDate) -> (u32, u32) {
         prev = Some(d.date);
     }
 
-    // Current: walk back from today, or yesterday when today is still empty.
-    let count_on = |date: NaiveDate| days.iter().find(|d| d.date == date).map_or(0, |d| d.count);
+    // Current: binary-search anchor (today, or yesterday if today is empty) and walk backward.
     let mut anchor = today;
-    if count_on(anchor) == 0 {
-        anchor = today.pred_opt().unwrap_or(today);
+    let at_today = days.partition_point(|d| d.date <= anchor);
+    let today_active = at_today
+        .checked_sub(1)
+        .is_some_and(|i| days[i].date == anchor && days[i].count > 0);
+    if !today_active {
+        let Some(prev_day) = today.pred_opt() else {
+            return (best, 0);
+        };
+        anchor = prev_day;
     }
+
+    let mut idx = days.partition_point(|d| d.date <= anchor);
     let mut current = 0;
-    while count_on(anchor) > 0 {
+    while idx > 0 {
+        idx -= 1;
+        let d = &days[idx];
+        if d.date != anchor || d.count == 0 {
+            break;
+        }
         current += 1;
         match anchor.pred_opt() {
             Some(p) => anchor = p,
@@ -180,6 +246,35 @@ mod tests {
     #[test]
     fn streaks_empty_calendar_is_zero_zero() {
         assert_eq!(streaks(&[], today()), (0, 0));
+    }
+
+    #[test]
+    fn streaks_full_year_and_gaps() {
+        let start = NaiveDate::from_ymd_opt(2025, 12, 8).unwrap();
+        let full: Vec<Day> = (0..365u64)
+            .map(|i| {
+                let date = start + chrono::Days::new(i);
+                Day {
+                    date,
+                    count: 1,
+                    level: 1,
+                }
+            })
+            .collect();
+        let last = full.last().unwrap().date;
+        assert_eq!(streaks(&full, last), (365, 365));
+
+        // Single-day streak today when yesterday had 0 contributions.
+        let single = [
+            day(2026, 12, 5, 4),
+            day(2026, 12, 6, 0),
+            day(2026, 12, 7, 2),
+        ];
+        assert_eq!(streaks(&single, today()), (1, 1));
+
+        // Date gap breaks current streak even if counts are non-zero.
+        let gap = [day(2026, 12, 5, 2), day(2026, 12, 7, 1)];
+        assert_eq!(streaks(&gap, today()), (1, 1));
     }
 
     #[test]

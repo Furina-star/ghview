@@ -1,10 +1,9 @@
 //! Panels and the compact card drawn from a Snapshot.
 
 use crate::model::{Day, Event, RepoStat, Snapshot};
-use crate::stats;
+use crate::stats::{self, DerivedStats};
 use crate::ui::Tooltip;
 use crate::ui::heatmap::{Heatmap, day_at, legend, month_labels, tooltip_text, visible_weeks};
-use chrono::{DateTime, NaiveDate};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -22,35 +21,50 @@ const LABEL: Color = Color::Rgb(0x9f, 0xb0, 0xc3);
 
 // Replaces control chars with spaces and cuts to max display columns with an ellipsis.
 pub fn truncate(s: &str, max: usize) -> String {
-    let clean: String = s
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if clean.width() <= max {
-        return clean;
-    }
     if max == 0 {
         return String::new();
     }
-    // Reserve one column for the ellipsis.
-    let (mut out, mut used) = (String::new(), 0);
-    for c in clean.chars() {
-        let w = c.width().unwrap_or(0);
-        if used + w + 1 > max {
-            break;
+    if s.is_ascii() && s.len() <= max && !s.bytes().any(|b| b.is_ascii_control()) {
+        return s.to_string();
+    }
+    let has_ctrl = s.chars().any(char::is_control);
+    if !has_ctrl && s.width() <= max {
+        return s.to_string();
+    }
+    // Reserve one column for the ellipsis when truncation is needed.
+    let mut out = String::with_capacity(max.min(s.len()));
+    let mut used = 0;
+    let mut chars = s.chars();
+    for c in chars.by_ref() {
+        let ch = if c.is_control() { ' ' } else { c };
+        let w = ch.width().unwrap_or(0);
+        if used + w > max {
+            // Backtrack so the ellipsis fits inside `max` columns.
+            while used + 1 > max {
+                if let Some(prev) = out.pop() {
+                    used -= prev.width().unwrap_or(0);
+                } else {
+                    break;
+                }
+            }
+            out.push('…');
+            return out;
         }
-        out.push(c);
+        out.push(ch);
         used += w;
     }
-    out.push('…');
     out
 }
 
-// Truncates to w columns then pads with spaces so columns line up.
+// Truncates to w columns then pads with spaces in place so columns line up.
 fn pad(s: &str, w: usize) -> String {
-    let t = truncate(s, w);
+    let mut t = truncate(s, w);
     let fill = w.saturating_sub(t.width());
-    format!("{t}{}", " ".repeat(fill))
+    if fill > 0 {
+        t.reserve(fill);
+        t.extend(std::iter::repeat_n(' ', fill));
+    }
+    t
 }
 
 fn dim() -> Style {
@@ -71,22 +85,6 @@ fn panel(title: &str) -> Block<'_> {
         ))
 }
 
-// Newest calendar day, or the date of `now` when there is no calendar.
-fn today(s: &Snapshot, now: i64) -> NaiveDate {
-    let last = s
-        .weeks
-        .iter()
-        .rev()
-        .flat_map(|w| w.iter().rev())
-        .next()
-        .map(|d| d.date);
-    last.unwrap_or_else(|| {
-        DateTime::from_timestamp(now, 0)
-            .unwrap_or_default()
-            .date_naive()
-    })
-}
-
 // "<bold n> label" line used for the repo, star and follower counts.
 fn count_line(n: u32, label: &str) -> Line<'static> {
     Line::from(vec![
@@ -96,9 +94,7 @@ fn count_line(n: u32, label: &str) -> Line<'static> {
 }
 
 // Lines for the summary: total, streaks, busiest day and the three counts.
-fn summary_lines(s: &Snapshot, now: i64) -> Vec<Line<'static>> {
-    let days: Vec<Day> = s.weeks.iter().flatten().cloned().collect();
-    let (best, current) = stats::streaks(&days, today(s, now));
+fn summary_lines(s: &Snapshot, d: &DerivedStats) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled(
@@ -107,9 +103,12 @@ fn summary_lines(s: &Snapshot, now: i64) -> Vec<Line<'static>> {
             ),
             Span::styled(" contrib./yr", dim()),
         ]),
-        Line::styled(format!("Best {best}d · Now {current}d"), dim()),
+        Line::styled(
+            format!("Best {}d · Now {}d", d.best_streak, d.current_streak),
+            dim(),
+        ),
     ];
-    if let Some((day, peak)) = stats::busiest(&days) {
+    if let Some((day, peak)) = d.busiest {
         lines.push(Line::styled(format!("Busiest {day} · Peak {peak}"), dim()));
     }
     lines.push(count_line(s.repo_count, "repos"));
@@ -119,11 +118,11 @@ fn summary_lines(s: &Snapshot, now: i64) -> Vec<Line<'static>> {
 }
 
 // Summary text inside a bordered panel.
-pub fn summary(f: &mut Frame, area: Rect, s: &Snapshot, now: i64) {
+pub fn summary(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats) {
     let block = panel("SUMMARY");
     let inner = block.inner(area);
     f.render_widget(block, area);
-    f.render_widget(Paragraph::new(summary_lines(s, now)), inner);
+    f.render_widget(Paragraph::new(summary_lines(s, d)), inner);
 }
 
 // Columns of the weekday label gutter ("Mon " etc.) left of the calendar.
@@ -305,11 +304,11 @@ fn language_color(name: &str, api_color: Option<&str>) -> Color {
 }
 
 // Language share bars using slim lower-half blocks over a muted track.
-pub fn languages(f: &mut Frame, area: Rect, s: &Snapshot) {
+pub fn languages(f: &mut Frame, area: Rect, d: &DerivedStats) {
     let block = panel("LANGUAGES");
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let shares = stats::language_shares(&s.repos);
+    let shares = &d.languages;
     if shares.is_empty() {
         f.render_widget(Paragraph::new("no data").style(dim()), inner);
         return;
@@ -342,17 +341,6 @@ pub fn languages(f: &mut Frame, area: Rect, s: &Snapshot) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-// Repos sorted by commits in the last year, most active first.
-fn repos_by_commits(s: &Snapshot) -> Vec<&RepoStat> {
-    let mut repos: Vec<&RepoStat> = s.repos.iter().collect();
-    repos.sort_by(|a, b| {
-        b.commits_year
-            .cmp(&a.commits_year)
-            .then(a.name.cmp(&b.name))
-    });
-    repos
-}
-
 // Left text, right-aligned dim text, exactly `width` columns.
 fn split_row(left: &str, right: &str, width: usize) -> Line<'static> {
     let rw = right.width();
@@ -376,29 +364,31 @@ fn repo_line(r: &RepoStat, width: usize, with_lang: bool) -> Line<'static> {
 }
 
 // Top repos by commits that fit in the panel.
-pub fn top_repos(f: &mut Frame, area: Rect, s: &Snapshot) {
+pub fn top_repos(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats) {
     let block = panel("TOP REPOS");
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let lines: Vec<Line> = repos_by_commits(s)
-        .into_iter()
+    let lines: Vec<Line> = d
+        .repos_by_commits
+        .iter()
         .take(inner.height as usize)
-        .map(|r| repo_line(r, inner.width as usize, false))
+        .map(|&idx| repo_line(&s.repos[idx], inner.width as usize, false))
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 // Full scrollable repo list for the Repos tab.
-pub fn repos_tab(f: &mut Frame, area: Rect, s: &Snapshot, scroll: usize) {
+pub fn repos_tab(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats, scroll: usize) {
     let block = panel("REPOS");
     let inner = block.inner(area);
     f.render_widget(block, area);
     let skip = scroll.min(s.repos.len().saturating_sub(1));
-    let lines: Vec<Line> = repos_by_commits(s)
-        .into_iter()
+    let lines: Vec<Line> = d
+        .repos_by_commits
+        .iter()
         .skip(skip)
         .take(inner.height as usize)
-        .map(|r| repo_line(r, inner.width as usize, true))
+        .map(|&idx| repo_line(&s.repos[idx], inner.width as usize, true))
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -448,6 +438,7 @@ pub fn compact_card(
     f: &mut Frame,
     area: Rect,
     s: &Snapshot,
+    d: &DerivedStats,
     now: i64,
     hover: Option<(u16, u16)>,
 ) -> Option<Tooltip> {
@@ -471,7 +462,7 @@ pub fn compact_card(
         height: sum.height.saturating_sub(1),
         ..sum
     };
-    f.render_widget(Paragraph::new(summary_lines(s, now)), sum);
+    f.render_widget(Paragraph::new(summary_lines(s, d)), sum);
     f.render_widget(
         Paragraph::new(Span::styled(
             "RECENT ACTIVITY",
@@ -490,7 +481,7 @@ pub fn compact_card(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Datelike;
+    use chrono::{Datelike, NaiveDate};
     use unicode_width::UnicodeWidthStr;
 
     // One Sunday-first week starting on the given date.
@@ -571,9 +562,15 @@ mod tests {
             repos: vec![],
             events: vec![],
         };
-        assert_eq!(today(&s, 0), NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+        assert_eq!(
+            stats::latest_day(&s, 0),
+            NaiveDate::from_ymd_opt(2026, 12, 8).unwrap()
+        );
         s.weeks.push(vec![]);
-        assert_eq!(today(&s, 0), NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+        assert_eq!(
+            stats::latest_day(&s, 0),
+            NaiveDate::from_ymd_opt(2026, 12, 8).unwrap()
+        );
     }
 
     #[test]
@@ -636,7 +633,8 @@ mod tests {
             events: vec![],
         };
         let mut term = Terminal::new(TestBackend::new(60, 8)).unwrap();
-        term.draw(|f| languages(f, f.area(), &s)).unwrap();
+        let d = DerivedStats::from_snapshot(&s, 0);
+        term.draw(|f| languages(f, f.area(), &d)).unwrap();
         let buf = term.backend().buffer();
         let all: String = (0..8)
             .flat_map(|y| (0..60).map(move |x| buf[(x, y)].symbol()))
