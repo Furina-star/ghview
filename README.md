@@ -11,6 +11,8 @@ Needs the [GitHub CLI](https://cli.github.com) signed in (`gh auth login`). No t
 
 Keys: `1` `2` `3` switch tabs, `j`/`k` scroll, `r` refresh, `q` quit. Hover a calendar square to see that day's contribution count.
 
+Dynamic theming: `ghview` reads `~/.config/ghview/theme.json` (or `GHVIEW_THEME` / `--theme <PATH>`) and live-reloads changes automatically without restarting. A ready-to-use Matugen template is included in [contrib/matugen/ghview.json](contrib/matugen/ghview.json).
+
 Install: `cargo install --path . --locked`. See [TROUBLESHOOT.md](TROUBLESHOOT.md) for details.
 
 ## License
