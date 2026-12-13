@@ -291,6 +291,7 @@ mod tests {
                     name: format!("r{i}"),
                     stars: 0,
                     language: None,
+                    language_color: None,
                     commits_year: 0,
                 })
                 .collect(),

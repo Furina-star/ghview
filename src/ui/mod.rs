@@ -216,6 +216,7 @@ mod tests {
                 name: format!("repo-{i}"),
                 stars: i as u32,
                 language: Some(langs[i].to_string()),
+                language_color: None,
                 commits_year: 10 * (i as u32 + 1),
             })
             .collect();

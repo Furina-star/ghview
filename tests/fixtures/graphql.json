@@ -1,7 +1,7 @@
 {"data":{"user":{"login":"demo","followers":{"totalCount":3},"repositories":{"totalCount":15,"nodes":[
-{"name":"alpha","stargazerCount":2,"primaryLanguage":{"name":"Rust"},"defaultBranchRef":{"target":{"history":{"totalCount":88}}}},
+{"name":"alpha","stargazerCount":2,"primaryLanguage":{"name":"Rust","color":"#dea584"},"defaultBranchRef":{"target":{"history":{"totalCount":88}}}},
 {"name":"beta","stargazerCount":0,"primaryLanguage":null,"defaultBranchRef":{"target":{"history":{"totalCount":12}}}},
-{"name":"empty","stargazerCount":1,"primaryLanguage":{"name":"Python"},"defaultBranchRef":null}
+{"name":"empty","stargazerCount":1,"primaryLanguage":{"name":"Python","color":"#3572A5"},"defaultBranchRef":null}
 ]},"contributionsCollection":{"contributionCalendar":{"totalContributions":242,"weeks":[
 {"contributionDays":[
 {"date":"2026-11-29","contributionCount":0,"contributionLevel":"NONE"},

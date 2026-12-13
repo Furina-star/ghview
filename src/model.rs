@@ -15,6 +15,8 @@ pub struct RepoStat {
     pub name: String,
     pub stars: u32,
     pub language: Option<String>,
+    #[serde(default)]
+    pub language_color: Option<String>,
     pub commits_year: u32,
 }
 

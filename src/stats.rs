@@ -50,32 +50,70 @@ pub fn busiest(days: &[Day]) -> Option<(Weekday, u32)> {
     (*total > 0).then(|| (Weekday::try_from(idx as u8).unwrap(), peak))
 }
 
-// Top 4 languages by repo count as percentages, plus "Other" when more exist.
-pub fn language_shares(repos: &[RepoStat]) -> Vec<(String, u8)> {
-    let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
-    for lang in repos.iter().filter_map(|r| r.language.as_deref()) {
-        *counts.entry(lang).or_default() += 1;
+// Aggregated language bucket for the Languages gauge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageShare {
+    pub name: String,
+    pub pct: u8,
+    pub color: Option<String>,
+}
+
+// Top 4 languages by repo count as exact-sum percentages, plus "Other" when more exist.
+pub fn language_shares(repos: &[RepoStat]) -> Vec<LanguageShare> {
+    let mut counts: BTreeMap<&str, (u32, Option<&str>)> = BTreeMap::new();
+    for r in repos {
+        let Some(lang) = r.language.as_deref() else {
+            continue;
+        };
+        let entry = counts.entry(lang).or_insert((0, None));
+        entry.0 += 1;
+        if entry.1.is_none() {
+            entry.1 = r.language_color.as_deref();
+        }
     }
-    let total: u32 = counts.values().sum();
+    let total: u32 = counts.values().map(|(c, _)| *c).sum();
     if total == 0 {
         return Vec::new();
     }
     // Count descending; BTreeMap order keeps ties alphabetical (sort is stable).
-    let mut sorted: Vec<(&str, u32)> = counts.into_iter().collect();
-    sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let pct = |n: u32| ((n as f64) * 100.0 / total as f64).round() as u8;
-    let mut out: Vec<(String, u8)> = sorted
-        .iter()
-        .take(4)
-        .map(|(l, n)| (l.to_string(), pct(*n)))
+    let mut sorted: Vec<(&str, u32, Option<&str>)> = counts
+        .into_iter()
+        .map(|(lang, (count, color))| (lang, count, color))
         .collect();
+    sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
+
+    let mut buckets: Vec<(&str, u32, Option<&str>)> = sorted.iter().take(4).copied().collect();
     if sorted.len() > 4 {
-        out.push((
-            "Other".into(),
-            pct(sorted[4..].iter().map(|(_, n)| n).sum()),
-        ));
+        let rest: u32 = sorted[4..].iter().map(|(_, c, _)| *c).sum();
+        buckets.push(("Other", rest, None));
     }
-    out
+
+    // Hamilton / largest-remainder allocation so displayed shares always sum to 100%.
+    let mut pcts: Vec<u8> = Vec::with_capacity(buckets.len());
+    let mut remainders: Vec<(u32, usize)> = Vec::with_capacity(buckets.len());
+    let mut sum: u32 = 0;
+    for (i, (_, count, _)) in buckets.iter().enumerate() {
+        let num = *count * 100;
+        let floor = num / total;
+        pcts.push(floor as u8);
+        remainders.push((num % total, i));
+        sum += floor;
+    }
+    let leftover = 100u32.saturating_sub(sum) as usize;
+    remainders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    for (_, idx) in remainders.into_iter().take(leftover) {
+        pcts[idx] += 1;
+    }
+
+    buckets
+        .into_iter()
+        .zip(pcts)
+        .map(|((name, _, color), pct)| LanguageShare {
+            name: name.to_string(),
+            pct,
+            color: color.map(String::from),
+        })
+        .collect()
 }
 
 // Compact age label: minutes under 1h, hours under 1d, else days.
@@ -105,6 +143,7 @@ mod tests {
             name: "r".into(),
             stars: 0,
             language: lang.map(String::from),
+            language_color: None,
             commits_year: 0,
         }
     }
@@ -175,14 +214,50 @@ mod tests {
         ];
         let got = language_shares(&repos);
         assert_eq!(got.len(), 5);
-        assert_eq!(got[0], ("Rust".to_string(), 33));
-        assert_eq!(got[4].0, "Other");
+        assert_eq!(
+            got[0],
+            LanguageShare {
+                name: "Rust".to_string(),
+                pct: 34,
+                color: None,
+            }
+        );
+        assert_eq!(got[4].name, "Other");
+        assert_eq!(got.iter().map(|s| s.pct as u32).sum::<u32>(), 100);
     }
 
     #[test]
     fn language_shares_empty_repos() {
         assert!(language_shares(&[]).is_empty());
         assert!(language_shares(&[repo(None)]).is_empty());
+    }
+
+    #[test]
+    fn language_shares_sum_to_100() {
+        // 29 repos across 5 buckets: previously summed to 99%.
+        let mut repos = Vec::new();
+        for (lang, count) in [
+            ("Python", 12),
+            ("Rust", 7),
+            ("Java", 3),
+            ("HTML", 2),
+            ("Lua", 2),
+            ("Shell", 2),
+            ("Go", 1),
+        ] {
+            for _ in 0..count {
+                repos.push(repo(Some(lang)));
+            }
+        }
+        let shares = language_shares(&repos);
+        let sum: u32 = shares.iter().map(|s| s.pct as u32).sum();
+        assert_eq!(sum, 100);
+
+        // Equal 3-way split: previously summed to 99%.
+        let equal = [repo(Some("A")), repo(Some("B")), repo(Some("C"))];
+        let equal_shares = language_shares(&equal);
+        let equal_sum: u32 = equal_shares.iter().map(|s| s.pct as u32).sum();
+        assert_eq!(equal_sum, 100);
     }
 
     #[test]

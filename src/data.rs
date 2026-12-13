@@ -9,7 +9,7 @@ use std::process::Command;
 // GraphQL query: calendar, followers, and the 30 most recently pushed owned repos.
 const QUERY: &str = "query($login:String!,$since:GitTimestamp!){user(login:$login){login \
 followers{totalCount} repositories(first:30,ownerAffiliations:OWNER,orderBy:{field:PUSHED_AT,direction:DESC}){\
-totalCount nodes{name stargazerCount primaryLanguage{name} \
+totalCount nodes{name stargazerCount primaryLanguage{name color} \
 defaultBranchRef{target{... on Commit{history(since:$since){totalCount}}}}}} \
 contributionsCollection{contributionCalendar{totalContributions weeks{contributionDays{\
 date contributionCount contributionLevel}}}}}}";
@@ -33,9 +33,11 @@ fn gh(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-// Reads a non-negative integer at a JSON pointer, defaulting to 0.
+// Reads a non-negative integer at a JSON pointer, clamping to u32::MAX.
 fn num(v: &Value, ptr: &str) -> u32 {
-    v.pointer(ptr).and_then(Value::as_u64).unwrap_or(0) as u32
+    v.pointer(ptr)
+        .and_then(Value::as_u64)
+        .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 // True for a plausible GitHub login: 1-39 ASCII letters, digits, '-' or '_'.
@@ -98,6 +100,10 @@ pub fn parse_graphql(json: &str, now: i64) -> Result<Snapshot> {
             stars: num(r, "/stargazerCount"),
             language: r
                 .pointer("/primaryLanguage/name")
+                .and_then(Value::as_str)
+                .map(String::from),
+            language_color: r
+                .pointer("/primaryLanguage/color")
                 .and_then(Value::as_str)
                 .map(String::from),
             commits_year: num(r, "/defaultBranchRef/target/history/totalCount"),
@@ -211,9 +217,22 @@ mod tests {
         assert_eq!(s.weeks[0][4].level, 4);
         assert_eq!(s.weeks[0][4].count, 14);
         assert_eq!(s.repos[0].commits_year, 88);
+        assert_eq!(s.repos[0].language_color.as_deref(), Some("#dea584"));
         assert_eq!(s.repos[1].language, None);
+        assert_eq!(s.repos[1].language_color, None);
         assert_eq!(s.repos[2].commits_year, 0);
+        assert_eq!(s.repos[2].language_color.as_deref(), Some("#3572A5"));
         assert!(s.events.is_empty());
+    }
+
+    #[test]
+    fn parse_graphql_missing_language_color_is_none() {
+        let json = r#"{"data":{"user":{"login":"x","followers":{"totalCount":0},
+            "repositories":{"totalCount":1,"nodes":[{"name":"a","stargazerCount":0,"primaryLanguage":{"name":"Rust"},"defaultBranchRef":null}]},
+            "contributionsCollection":{"contributionCalendar":{"totalContributions":0,"weeks":[]}}}}}"#;
+        let s = parse_graphql(json, 1).unwrap();
+        assert_eq!(s.repos[0].language.as_deref(), Some("Rust"));
+        assert_eq!(s.repos[0].language_color, None);
     }
 
     #[test]

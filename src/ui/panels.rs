@@ -17,6 +17,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub const ACCENT: Color = Color::Rgb(0x5a, 0xa9, 0xe6);
 pub const DIM: Color = Color::Rgb(0x6b, 0x76, 0x86);
 const BORDER: Color = Color::Rgb(0x2a, 0x33, 0x42);
+const TRACK: Color = Color::Rgb(0x33, 0x3d, 0x4d);
+const LABEL: Color = Color::Rgb(0x9f, 0xb0, 0xc3);
 
 // Replaces control chars with spaces and cuts to max display columns with an ellipsis.
 pub fn truncate(s: &str, max: usize) -> String {
@@ -229,7 +231,80 @@ pub fn heatmap_panel(
     heatmap_view(f, inner, s, hover)
 }
 
-// Language share bars.
+// Parses a 6-digit hex color string (with or without leading '#') into RGB bytes.
+fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
+    let raw = hex.strip_prefix('#').unwrap_or(hex);
+    if raw.len() != 6 || !raw.is_ascii() {
+        return None;
+    }
+    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+// Lifts near-black Linguist colors so bars stay readable on translucent dark terminals.
+fn readable_fg(r: u8, g: u8, b: u8) -> Color {
+    let luma = (299 * r as u32 + 587 * g as u32 + 114 * b as u32) / 1000;
+    if luma < 50 {
+        Color::Rgb(
+            (r / 2).saturating_add(64),
+            (g / 2).saturating_add(80),
+            (b / 2).saturating_add(110),
+        )
+    } else {
+        Color::Rgb(r, g, b)
+    }
+}
+
+// Fallback Linguist colors for cached snapshots fetched before colors were queried.
+fn linguist_fallback(name: &str) -> Option<(u8, u8, u8)> {
+    match name {
+        "Python" => Some((0x35, 0x72, 0xa5)),
+        "Rust" => Some((0xde, 0xa5, 0x84)),
+        "Java" => Some((0xb0, 0x72, 0x19)),
+        "HTML" => Some((0xe3, 0x4c, 0x26)),
+        "CSS" => Some((0x66, 0x33, 0x99)),
+        "JavaScript" => Some((0xf1, 0xe0, 0x5a)),
+        "TypeScript" => Some((0x31, 0x78, 0xc6)),
+        "C" => Some((0x55, 0x55, 0x55)),
+        "C++" => Some((0xf3, 0x4b, 0x7d)),
+        "C#" => Some((0x17, 0x86, 0x00)),
+        "Go" => Some((0x00, 0xad, 0xd8)),
+        "Lua" => Some((0x00, 0x00, 0x80)),
+        "Shell" => Some((0x89, 0xe0, 0x51)),
+        "Ruby" => Some((0x70, 0x15, 0x16)),
+        "PHP" => Some((0x4f, 0x5d, 0x95)),
+        "Swift" => Some((0xf0, 0x51, 0x38)),
+        "Kotlin" => Some((0xa9, 0x7b, 0xff)),
+        "Zig" => Some((0xec, 0x91, 0x5c)),
+        "Vue" => Some((0x41, 0xb8, 0x83)),
+        "Svelte" => Some((0xff, 0x3e, 0x00)),
+        "SCSS" => Some((0xc6, 0x53, 0x8c)),
+        "Dart" => Some((0x00, 0xb4, 0xab)),
+        "Nix" => Some((0x7e, 0x7e, 0xff)),
+        "Dockerfile" => Some((0x38, 0x4d, 0x54)),
+        "Makefile" => Some((0x42, 0x78, 0x19)),
+        "Markdown" => Some((0x08, 0x3f, 0xa1)),
+        "Haskell" => Some((0x5e, 0x50, 0x86)),
+        "Elixir" => Some((0x6e, 0x4a, 0x7e)),
+        "OCaml" => Some((0xef, 0x7a, 0x08)),
+        _ => None,
+    }
+}
+
+// Resolves a language bar color: dim for "Other", else API Linguist hex, fallback table, or ACCENT.
+fn language_color(name: &str, api_color: Option<&str>) -> Color {
+    if name == "Other" {
+        return DIM;
+    }
+    api_color
+        .and_then(parse_hex_color)
+        .or_else(|| linguist_fallback(name))
+        .map_or(ACCENT, |(r, g, b)| readable_fg(r, g, b))
+}
+
+// Language share bars using slim lower-half blocks over a muted track.
 pub fn languages(f: &mut Frame, area: Rect, s: &Snapshot) {
     let block = panel("LANGUAGES");
     let inner = block.inner(area);
@@ -242,13 +317,25 @@ pub fn languages(f: &mut Frame, area: Rect, s: &Snapshot) {
     let bar_w = (inner.width as usize).saturating_sub(8 + 1 + 5);
     let lines: Vec<Line> = shares
         .iter()
-        .map(|(name, pct)| {
-            let filled = bar_w * *pct as usize / 100;
+        .map(|share| {
+            let filled = if share.pct > 0 && bar_w > 0 {
+                ((bar_w * share.pct as usize + 50) / 100).clamp(1, bar_w)
+            } else {
+                0
+            };
+            let empty = bar_w.saturating_sub(filled);
+            let label_style = if share.name == "Other" {
+                dim()
+            } else {
+                Style::new().fg(LABEL)
+            };
+            let bar_color = language_color(&share.name, share.color.as_deref());
             Line::from(vec![
-                Span::styled(pad(name, 8), dim()),
+                Span::styled(pad(&share.name, 8), label_style),
                 Span::raw(" "),
-                Span::styled("█".repeat(filled), Style::new().fg(ACCENT)),
-                Span::raw(format!("{}{pct:>4}%", " ".repeat(bar_w - filled))),
+                Span::styled("▄".repeat(filled), Style::new().fg(bar_color)),
+                Span::styled("▄".repeat(empty), Style::new().fg(TRACK)),
+                Span::styled(format!("{:>4}%", share.pct), Style::new().fg(LABEL)),
             ])
         })
         .collect();
@@ -487,5 +574,90 @@ mod tests {
         assert_eq!(today(&s, 0), NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
         s.weeks.push(vec![]);
         assert_eq!(today(&s, 0), NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
+    }
+
+    #[test]
+    fn parse_hex_color_accepts_6_hex_digits() {
+        assert_eq!(parse_hex_color("#3572A5"), Some((0x35, 0x72, 0xa5)));
+        assert_eq!(parse_hex_color("dea584"), Some((0xde, 0xa5, 0x84)));
+        assert_eq!(parse_hex_color("#123"), None);
+        assert_eq!(parse_hex_color("#zzzzzz"), None);
+    }
+
+    #[test]
+    fn language_color_prefers_api_then_fallback_and_lifts_near_black() {
+        assert_eq!(
+            language_color("Python", Some("#3572A5")),
+            Color::Rgb(0x35, 0x72, 0xa5)
+        );
+        assert_eq!(language_color("Rust", None), Color::Rgb(0xde, 0xa5, 0x84));
+        assert_eq!(language_color("Other", Some("#ffffff")), DIM);
+        // Lua (#000080) is too dark for translucent terminal backgrounds, so it lifts.
+        assert_ne!(
+            language_color("Lua", Some("#000080")),
+            Color::Rgb(0, 0, 0x80)
+        );
+    }
+
+    #[test]
+    fn languages_draws_slim_bars_with_track_and_linguist_colors() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let s = Snapshot {
+            login: "demo".into(),
+            fetched_at: 0,
+            total: 0,
+            weeks: vec![],
+            repo_count: 100,
+            followers: 0,
+            stars: 0,
+            repos: (0..80)
+                .map(|i| RepoStat {
+                    name: format!("py-{i}"),
+                    stars: 0,
+                    language: Some("Python".into()),
+                    language_color: Some("#3572A5".into()),
+                    commits_year: 0,
+                })
+                .chain((0..19).map(|i| RepoStat {
+                    name: format!("jv-{i}"),
+                    stars: 0,
+                    language: Some("Java".into()),
+                    language_color: Some("#b07219".into()),
+                    commits_year: 0,
+                }))
+                .chain([RepoStat {
+                    name: "rs".into(),
+                    stars: 0,
+                    language: Some("Rust".into()),
+                    language_color: None,
+                    commits_year: 0,
+                }])
+                .collect(),
+            events: vec![],
+        };
+        let mut term = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        term.draw(|f| languages(f, f.area(), &s)).unwrap();
+        let buf = term.backend().buffer();
+        let all: String = (0..8)
+            .flat_map(|y| (0..60).map(move |x| buf[(x, y)].symbol()))
+            .collect();
+        assert!(all.contains('▄'), "{all}");
+        assert!(!all.contains('█'), "{all}");
+
+        // Row 1 is Python (80%), row 3 is Rust (1% still renders at least 1 filled cell).
+        let py_cells: Vec<_> = (10..53).map(|x| &buf[(x, 1)]).collect();
+        assert!(
+            py_cells
+                .iter()
+                .any(|c| c.symbol() == "▄" && c.fg == Color::Rgb(0x35, 0x72, 0xa5))
+        );
+        assert!(py_cells.iter().any(|c| c.symbol() == "▄" && c.fg == TRACK));
+
+        let rs_cells: Vec<_> = (10..53).map(|x| &buf[(x, 3)]).collect();
+        assert!(
+            rs_cells
+                .iter()
+                .any(|c| c.symbol() == "▄" && c.fg == Color::Rgb(0xde, 0xa5, 0x84))
+        );
     }
 }
