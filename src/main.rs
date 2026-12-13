@@ -5,6 +5,7 @@ mod data;
 mod layout;
 mod model;
 mod stats;
+mod theme;
 mod ui;
 
 use clap::Parser;
@@ -20,8 +21,10 @@ use ratatui::{
         execute,
     },
 };
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
+use theme::ThemeWatcher;
 use ui::{App, Status, Tab};
 
 #[derive(Parser)]
@@ -29,6 +32,9 @@ use ui::{App, Status, Tab};
 struct Cli {
     // GitHub login to show; defaults to the logged-in gh user.
     login: Option<String>,
+    // Path to a theme JSON file; overrides GHVIEW_THEME and ~/.config/ghview/theme.json.
+    #[arg(long, value_name = "PATH")]
+    theme: Option<PathBuf>,
 }
 
 // Result of a background fetch, delivered to the UI loop.
@@ -166,18 +172,25 @@ fn spawn_fetch(login: String, tx: Sender<Msg>) {
     });
 }
 
-// Draws on input, fetch results and resize only, so idle use costs nothing.
+// Draws on input, fetch results, resize, and live theme file changes; idle use costs almost nothing.
 fn run(
     term: &mut DefaultTerminal,
     app: &mut App,
     login: &str,
     rx: Receiver<Msg>,
     tx: Sender<Msg>,
+    theme_watcher: &mut ThemeWatcher,
 ) -> Result<()> {
     let mut dirty = true;
     loop {
         while let Ok(msg) = rx.try_recv() {
             apply_msg(app, msg, now());
+            dirty = true;
+        }
+        if let Some(t) = theme_watcher.poll()
+            && t != app.theme
+        {
+            app.theme = t;
             dirty = true;
         }
         if dirty {
@@ -194,6 +207,12 @@ fn run(
                     match handle_key(app, k.code, k.modifiers) {
                         Action::Quit => return Ok(()),
                         Action::Refresh => {
+                            if let Some(t) = theme_watcher.check_now()
+                                && t != app.theme
+                            {
+                                app.theme = t;
+                                dirty = true;
+                            }
                             if should_fetch(app) {
                                 app.status = Status::Updating;
                                 spawn_fetch(login.to_string(), tx.clone());
@@ -242,6 +261,9 @@ fn main() -> Result<()> {
     let _ = cache::set_last_login(&login);
 
     let mut app = App::new();
+    let theme_path = theme::resolve_path(cli.theme);
+    let (mut theme_watcher, initial_theme) = ThemeWatcher::new(theme_path);
+    app.theme = initial_theme;
     let t = now();
     if let Some(s) = cache::load(&login) {
         app.set_snapshot(s, t);
@@ -266,7 +288,7 @@ fn main() -> Result<()> {
         restore_hook(info);
     }));
     mouse_capture(true);
-    let result = run(&mut term, &mut app, &login, rx, tx);
+    let result = run(&mut term, &mut app, &login, rx, tx, &mut theme_watcher);
     mouse_capture(false);
     ratatui::restore();
     result

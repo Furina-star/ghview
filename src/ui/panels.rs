@@ -2,6 +2,7 @@
 
 use crate::model::{Day, Event, RepoStat, Snapshot};
 use crate::stats::{self, DerivedStats};
+use crate::theme::{Theme, parse_hex};
 use crate::ui::Tooltip;
 use crate::ui::heatmap::{Heatmap, day_at, legend, month_labels, tooltip_text, visible_weeks};
 use ratatui::{
@@ -12,12 +13,6 @@ use ratatui::{
     widgets::{Block, Paragraph},
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-pub const ACCENT: Color = Color::Rgb(0x5a, 0xa9, 0xe6);
-pub const DIM: Color = Color::Rgb(0x6b, 0x76, 0x86);
-const BORDER: Color = Color::Rgb(0x2a, 0x33, 0x42);
-const TRACK: Color = Color::Rgb(0x33, 0x3d, 0x4d);
-const LABEL: Color = Color::Rgb(0x9f, 0xb0, 0xc3);
 
 // Replaces control chars with spaces and cuts to max display columns with an ellipsis.
 pub fn truncate(s: &str, max: usize) -> String {
@@ -67,62 +62,69 @@ fn pad(s: &str, w: usize) -> String {
     t
 }
 
-fn dim() -> Style {
-    Style::new().fg(DIM)
+fn dim(theme: &Theme) -> Style {
+    Style::new().fg(theme.dim)
 }
 
-fn bold() -> Style {
-    Style::new().add_modifier(Modifier::BOLD)
+fn text_style(theme: &Theme) -> Style {
+    Style::new().fg(theme.text)
+}
+
+fn bold(theme: &Theme) -> Style {
+    Style::new().fg(theme.text).add_modifier(Modifier::BOLD)
 }
 
 // Bordered panel with an accent title.
-fn panel(title: &str) -> Block<'_> {
+fn panel<'a>(title: &str, theme: &Theme) -> Block<'a> {
     Block::bordered()
-        .border_style(Style::new().fg(BORDER))
+        .border_style(Style::new().fg(theme.border))
         .title(Span::styled(
             format!(" {title} "),
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
         ))
 }
 
 // "<bold n> label" line used for the repo, star and follower counts.
-fn count_line(n: u32, label: &str) -> Line<'static> {
+fn count_line(n: u32, label: &str, theme: &Theme) -> Line<'static> {
     Line::from(vec![
-        Span::styled(n.to_string(), bold()),
-        Span::raw(format!(" {label}")),
+        Span::styled(n.to_string(), bold(theme)),
+        Span::styled(format!(" {label}"), text_style(theme)),
     ])
 }
 
 // Lines for the summary: total, streaks, busiest day and the three counts.
-fn summary_lines(s: &Snapshot, d: &DerivedStats) -> Vec<Line<'static>> {
+fn summary_lines(s: &Snapshot, d: &DerivedStats, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled(
                 s.total.to_string(),
-                bold().fg(Color::White).add_modifier(Modifier::UNDERLINED),
+                bold(theme).add_modifier(Modifier::UNDERLINED),
             ),
-            Span::styled(" contrib./yr", dim()),
+            Span::styled(" contrib./yr", dim(theme)),
         ]),
         Line::styled(
             format!("Best {}d · Now {}d", d.best_streak, d.current_streak),
-            dim(),
+            dim(theme),
         ),
     ];
     if let Some((day, peak)) = d.busiest {
-        lines.push(Line::styled(format!("Busiest {day} · Peak {peak}"), dim()));
+        lines.push(Line::styled(
+            format!("Busiest {day} · Peak {peak}"),
+            dim(theme),
+        ));
     }
-    lines.push(count_line(s.repo_count, "repos"));
-    lines.push(count_line(s.stars, "stars"));
-    lines.push(count_line(s.followers, "followers"));
+    lines.push(count_line(s.repo_count, "repos", theme));
+    lines.push(count_line(s.stars, "stars", theme));
+    lines.push(count_line(s.followers, "followers", theme));
     lines
 }
 
 // Summary text inside a bordered panel.
-pub fn summary(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats) {
-    let block = panel("SUMMARY");
+pub fn summary(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats, theme: &Theme) {
+    let block = panel("SUMMARY", theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    f.render_widget(Paragraph::new(summary_lines(s, d)), inner);
+    f.render_widget(Paragraph::new(summary_lines(s, d, theme)), inner);
 }
 
 // Columns of the weekday label gutter ("Mon " etc.) left of the calendar.
@@ -153,10 +155,11 @@ pub fn heatmap_view(
     area: Rect,
     s: &Snapshot,
     hover: Option<(u16, u16)>,
+    theme: &Theme,
 ) -> Option<Tooltip> {
     let cell_w = CELL_W;
     if s.weeks.is_empty() {
-        f.render_widget(Paragraph::new("no data").style(dim()), area);
+        f.render_widget(Paragraph::new("no data").style(dim(theme)), area);
         return None;
     }
     // Weekday labels only when they leave room for at least 20 weeks.
@@ -180,14 +183,14 @@ pub fn heatmap_view(
     let label_w = area.right() - gx;
     let label_area = Rect::new(gx, labels.y, label_w, labels.height);
     f.render_widget(
-        Paragraph::new(month_row(weeks, cell_w, label_w as usize)).style(dim()),
+        Paragraph::new(month_row(weeks, cell_w, label_w as usize)).style(dim(theme)),
         label_area,
     );
     if gutter > 0 {
         for (row, name) in [(1, "Mon"), (3, "Wed"), (5, "Fri")] {
             if row < grid.height {
                 let at = Rect::new(left, grid.y + row, gutter, 1);
-                f.render_widget(Paragraph::new(name).style(dim()), at);
+                f.render_widget(Paragraph::new(name).style(dim(theme)), at);
             }
         }
     }
@@ -197,6 +200,7 @@ pub fn heatmap_view(
             weeks,
             cell_w,
             hover,
+            theme,
         },
         grid,
     );
@@ -204,7 +208,7 @@ pub fn heatmap_view(
     if foot.height > 0 {
         let at = Rect::new(left, foot.y, gutter + grid_w, 1);
         f.render_widget(
-            Paragraph::new(legend(dim())).alignment(Alignment::Right),
+            Paragraph::new(legend(theme, dim(theme))).alignment(Alignment::Right),
             at,
         );
     }
@@ -223,23 +227,12 @@ pub fn heatmap_panel(
     area: Rect,
     s: &Snapshot,
     hover: Option<(u16, u16)>,
+    theme: &Theme,
 ) -> Option<Tooltip> {
-    let block = panel("CONTRIBUTIONS · LAST YEAR");
+    let block = panel("CONTRIBUTIONS · LAST YEAR", theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    heatmap_view(f, inner, s, hover)
-}
-
-// Parses a 6-digit hex color string (with or without leading '#') into RGB bytes.
-fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
-    let raw = hex.strip_prefix('#').unwrap_or(hex);
-    if raw.len() != 6 || !raw.is_ascii() {
-        return None;
-    }
-    let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
-    Some((r, g, b))
+    heatmap_view(f, inner, s, hover, theme)
 }
 
 // Lifts near-black Linguist colors so bars stay readable on translucent dark terminals.
@@ -292,28 +285,29 @@ fn linguist_fallback(name: &str) -> Option<(u8, u8, u8)> {
     }
 }
 
-// Resolves a language bar color: dim for "Other", else API Linguist hex, fallback table, or ACCENT.
-fn language_color(name: &str, api_color: Option<&str>) -> Color {
+// Resolves a language bar color: dim for "Other", else API Linguist hex, fallback table, or accent.
+fn language_color(name: &str, api_color: Option<&str>, theme: &Theme) -> Color {
     if name == "Other" {
-        return DIM;
+        return theme.dim;
     }
     api_color
-        .and_then(parse_hex_color)
+        .and_then(parse_hex)
         .or_else(|| linguist_fallback(name))
-        .map_or(ACCENT, |(r, g, b)| readable_fg(r, g, b))
+        .map_or(theme.accent, |(r, g, b)| readable_fg(r, g, b))
 }
 
 // Language share bars using slim lower-half blocks over a muted track.
-pub fn languages(f: &mut Frame, area: Rect, d: &DerivedStats) {
-    let block = panel("LANGUAGES");
+pub fn languages(f: &mut Frame, area: Rect, d: &DerivedStats, theme: &Theme) {
+    let block = panel("LANGUAGES", theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let shares = &d.languages;
     if shares.is_empty() {
-        f.render_widget(Paragraph::new("no data").style(dim()), inner);
+        f.render_widget(Paragraph::new("no data").style(dim(theme)), inner);
         return;
     }
     let bar_w = (inner.width as usize).saturating_sub(8 + 1 + 5);
+    let label_fg = Style::new().fg(theme.label);
     let lines: Vec<Line> = shares
         .iter()
         .map(|share| {
@@ -324,17 +318,17 @@ pub fn languages(f: &mut Frame, area: Rect, d: &DerivedStats) {
             };
             let empty = bar_w.saturating_sub(filled);
             let label_style = if share.name == "Other" {
-                dim()
+                dim(theme)
             } else {
-                Style::new().fg(LABEL)
+                label_fg
             };
-            let bar_color = language_color(&share.name, share.color.as_deref());
+            let bar_color = language_color(&share.name, share.color.as_deref(), theme);
             Line::from(vec![
                 Span::styled(pad(&share.name, 8), label_style),
                 Span::raw(" "),
                 Span::styled("▄".repeat(filled), Style::new().fg(bar_color)),
-                Span::styled("▄".repeat(empty), Style::new().fg(TRACK)),
-                Span::styled(format!("{:>4}%", share.pct), Style::new().fg(LABEL)),
+                Span::styled("▄".repeat(empty), Style::new().fg(theme.track)),
+                Span::styled(format!("{:>4}%", share.pct), label_fg),
             ])
         })
         .collect();
@@ -342,44 +336,51 @@ pub fn languages(f: &mut Frame, area: Rect, d: &DerivedStats) {
 }
 
 // Left text, right-aligned dim text, exactly `width` columns.
-fn split_row(left: &str, right: &str, width: usize) -> Line<'static> {
+fn split_row(left: &str, right: &str, width: usize, theme: &Theme) -> Line<'static> {
     let rw = right.width();
     let left = pad(left, width.saturating_sub(rw + 1));
     Line::from(vec![
-        Span::raw(left),
+        Span::styled(left, text_style(theme)),
         Span::raw(" "),
-        Span::styled(right.to_string(), dim()),
+        Span::styled(right.to_string(), dim(theme)),
     ])
 }
 
 // One repo row: name plus language, stars and commits.
-fn repo_line(r: &RepoStat, width: usize, with_lang: bool) -> Line<'static> {
+fn repo_line(r: &RepoStat, width: usize, with_lang: bool, theme: &Theme) -> Line<'static> {
     let lang = r.language.as_deref().unwrap_or("-");
     let right = if with_lang {
         format!("{lang}  ★ {} · {} commits", r.stars, r.commits_year)
     } else {
         format!("★ {} · {} commits", r.stars, r.commits_year)
     };
-    split_row(&r.name, &right, width)
+    split_row(&r.name, &right, width, theme)
 }
 
 // Top repos by commits that fit in the panel.
-pub fn top_repos(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats) {
-    let block = panel("TOP REPOS");
+pub fn top_repos(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats, theme: &Theme) {
+    let block = panel("TOP REPOS", theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let lines: Vec<Line> = d
         .repos_by_commits
         .iter()
         .take(inner.height as usize)
-        .map(|&idx| repo_line(&s.repos[idx], inner.width as usize, false))
+        .map(|&idx| repo_line(&s.repos[idx], inner.width as usize, false, theme))
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 // Full scrollable repo list for the Repos tab.
-pub fn repos_tab(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats, scroll: usize) {
-    let block = panel("REPOS");
+pub fn repos_tab(
+    f: &mut Frame,
+    area: Rect,
+    s: &Snapshot,
+    d: &DerivedStats,
+    scroll: usize,
+    theme: &Theme,
+) {
+    let block = panel("REPOS", theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let skip = scroll.min(s.repos.len().saturating_sub(1));
@@ -388,22 +389,22 @@ pub fn repos_tab(f: &mut Frame, area: Rect, s: &Snapshot, d: &DerivedStats, scro
         .iter()
         .skip(skip)
         .take(inner.height as usize)
-        .map(|&idx| repo_line(&s.repos[idx], inner.width as usize, true))
+        .map(|&idx| repo_line(&s.repos[idx], inner.width as usize, true, theme))
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 // One activity row: repo, message and relative age.
-fn event_line(e: &Event, now: i64, width: usize) -> Line<'static> {
+fn event_line(e: &Event, now: i64, width: usize, theme: &Theme) -> Line<'static> {
     let age = stats::relative_age(now, e.at);
     let repo_w = 12.min(width / 3);
     let text_w = width.saturating_sub(repo_w + age.width() + 2);
     Line::from(vec![
-        Span::styled(pad(&e.repo, repo_w), dim()),
+        Span::styled(pad(&e.repo, repo_w), dim(theme)),
         Span::raw(" "),
-        Span::raw(pad(&e.text, text_w)),
+        Span::styled(pad(&e.text, text_w), text_style(theme)),
         Span::raw(" "),
-        Span::styled(age, dim()),
+        Span::styled(age, dim(theme)),
     ])
 }
 
@@ -414,22 +415,30 @@ fn activity_lines(
     width: usize,
     skip: usize,
     take: usize,
+    theme: &Theme,
 ) -> Vec<Line<'static>> {
     s.events
         .iter()
         .skip(skip)
         .take(take)
-        .map(|e| event_line(e, now, width))
+        .map(|e| event_line(e, now, width, theme))
         .collect()
 }
 
 // Bordered activity list; `scroll` skips rows from the top.
-pub fn activity(f: &mut Frame, area: Rect, s: &Snapshot, now: i64, scroll: usize) {
-    let block = panel("RECENT ACTIVITY");
+pub fn activity(f: &mut Frame, area: Rect, s: &Snapshot, now: i64, scroll: usize, theme: &Theme) {
+    let block = panel("RECENT ACTIVITY", theme);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let skip = scroll.min(s.events.len().saturating_sub(1));
-    let lines = activity_lines(s, now, inner.width as usize, skip, inner.height as usize);
+    let lines = activity_lines(
+        s,
+        now,
+        inner.width as usize,
+        skip,
+        inner.height as usize,
+        theme,
+    );
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -441,6 +450,7 @@ pub fn compact_card(
     d: &DerivedStats,
     now: i64,
     hover: Option<(u16, u16)>,
+    theme: &Theme,
 ) -> Option<Tooltip> {
     let [top, _, label, rows] = Layout::vertical([
         Constraint::Length(8),
@@ -455,24 +465,24 @@ pub fn compact_card(
         Constraint::Length(24),
     ])
     .areas(top);
-    let tip = heatmap_view(f, heat, s, hover);
+    let tip = heatmap_view(f, heat, s, hover, theme);
     // Summary starts below the month label row so it lines up with the grid.
     let sum = Rect {
         y: sum.y + 1,
         height: sum.height.saturating_sub(1),
         ..sum
     };
-    f.render_widget(Paragraph::new(summary_lines(s, d)), sum);
+    f.render_widget(Paragraph::new(summary_lines(s, d, theme)), sum);
     f.render_widget(
         Paragraph::new(Span::styled(
             "RECENT ACTIVITY",
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
         )),
         label,
     );
     let take = (rows.height as usize).min(4);
     f.render_widget(
-        Paragraph::new(activity_lines(s, now, rows.width as usize, 0, take)),
+        Paragraph::new(activity_lines(s, now, rows.width as usize, 0, take, theme)),
         rows,
     );
     tip
@@ -574,24 +584,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_hex_color_accepts_6_hex_digits() {
-        assert_eq!(parse_hex_color("#3572A5"), Some((0x35, 0x72, 0xa5)));
-        assert_eq!(parse_hex_color("dea584"), Some((0xde, 0xa5, 0x84)));
-        assert_eq!(parse_hex_color("#123"), None);
-        assert_eq!(parse_hex_color("#zzzzzz"), None);
-    }
-
-    #[test]
     fn language_color_prefers_api_then_fallback_and_lifts_near_black() {
+        let theme = Theme::default();
         assert_eq!(
-            language_color("Python", Some("#3572A5")),
+            language_color("Python", Some("#3572A5"), &theme),
             Color::Rgb(0x35, 0x72, 0xa5)
         );
-        assert_eq!(language_color("Rust", None), Color::Rgb(0xde, 0xa5, 0x84));
-        assert_eq!(language_color("Other", Some("#ffffff")), DIM);
+        assert_eq!(
+            language_color("Rust", None, &theme),
+            Color::Rgb(0xde, 0xa5, 0x84)
+        );
+        assert_eq!(language_color("Other", Some("#ffffff"), &theme), theme.dim);
         // Lua (#000080) is too dark for translucent terminal backgrounds, so it lifts.
         assert_ne!(
-            language_color("Lua", Some("#000080")),
+            language_color("Lua", Some("#000080"), &theme),
             Color::Rgb(0, 0, 0x80)
         );
     }
@@ -599,6 +605,7 @@ mod tests {
     #[test]
     fn languages_draws_slim_bars_with_track_and_linguist_colors() {
         use ratatui::{Terminal, backend::TestBackend};
+        let theme = Theme::default();
         let s = Snapshot {
             login: "demo".into(),
             fetched_at: 0,
@@ -634,7 +641,7 @@ mod tests {
         };
         let mut term = Terminal::new(TestBackend::new(60, 8)).unwrap();
         let d = DerivedStats::from_snapshot(&s, 0);
-        term.draw(|f| languages(f, f.area(), &d)).unwrap();
+        term.draw(|f| languages(f, f.area(), &d, &theme)).unwrap();
         let buf = term.backend().buffer();
         let all: String = (0..8)
             .flat_map(|y| (0..60).map(move |x| buf[(x, y)].symbol()))
@@ -649,7 +656,11 @@ mod tests {
                 .iter()
                 .any(|c| c.symbol() == "▄" && c.fg == Color::Rgb(0x35, 0x72, 0xa5))
         );
-        assert!(py_cells.iter().any(|c| c.symbol() == "▄" && c.fg == TRACK));
+        assert!(
+            py_cells
+                .iter()
+                .any(|c| c.symbol() == "▄" && c.fg == theme.track)
+        );
 
         let rs_cells: Vec<_> = (10..53).map(|x| &buf[(x, 3)]).collect();
         assert!(
@@ -657,5 +668,56 @@ mod tests {
                 .iter()
                 .any(|c| c.symbol() == "▄" && c.fg == Color::Rgb(0xde, 0xa5, 0x84))
         );
+    }
+
+    #[test]
+    fn custom_theme_colors_panels_and_tracks() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let custom = Theme::from_seed((0xd9, 0x4b, 0x5f));
+        let s = Snapshot {
+            login: "demo".into(),
+            fetched_at: 0,
+            total: 10,
+            weeks: vec![],
+            repo_count: 2,
+            followers: 1,
+            stars: 3,
+            repos: vec![
+                RepoStat {
+                    name: "r1".into(),
+                    stars: 1,
+                    language: Some("UnknownLang".into()),
+                    language_color: None,
+                    commits_year: 5,
+                },
+                RepoStat {
+                    name: "r2".into(),
+                    stars: 0,
+                    language: Some("UnknownLang".into()),
+                    language_color: None,
+                    commits_year: 3,
+                },
+                RepoStat {
+                    name: "r3".into(),
+                    stars: 1,
+                    language: Some("Python".into()),
+                    language_color: Some("#3572A5".into()),
+                    commits_year: 2,
+                },
+            ],
+            events: vec![],
+        };
+        let d = DerivedStats::from_snapshot(&s, 0);
+        let mut term = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        term.draw(|f| languages(f, f.area(), &d, &custom)).unwrap();
+        let buf = term.backend().buffer();
+        // Border top-left corner and title text follow custom theme.
+        assert_eq!(buf[(0, 0)].fg, custom.border);
+        assert_eq!(buf[(2, 0)].fg, custom.accent);
+        // Language label and empty track follow custom theme.
+        assert_eq!(buf[(1, 1)].fg, custom.label);
+        let row_cells: Vec<_> = (10..53).map(|x| &buf[(x, 1)]).collect();
+        assert!(row_cells.iter().any(|c| c.fg == custom.accent));
+        assert!(row_cells.iter().any(|c| c.fg == custom.track));
     }
 }

@@ -6,7 +6,7 @@ pub mod panels;
 use crate::layout::{Mode, mode_for, too_small};
 use crate::model::Snapshot;
 use crate::stats::DerivedStats;
-use panels::{ACCENT, DIM};
+use crate::theme::Theme;
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Layout, Rect},
@@ -40,6 +40,7 @@ pub struct App {
     pub error: Option<String>,
     // Last mouse position in terminal cells; drives the calendar tooltip.
     pub hover: Option<(u16, u16)>,
+    pub theme: Theme,
 }
 
 // Hover popup for one calendar cell; x, y is the cell's first column and row.
@@ -60,6 +61,7 @@ impl App {
             scroll: 0,
             error: None,
             hover: None,
+            theme: Theme::default(),
         }
     }
 
@@ -74,7 +76,9 @@ impl App {
 pub fn draw(f: &mut Frame, app: &App, now: i64) {
     let area = f.area();
     if too_small(area.width, area.height) {
-        let msg = Paragraph::new("terminal too small (need 40x12)").alignment(Alignment::Center);
+        let msg = Paragraph::new("terminal too small (need 40x12)")
+            .style(Style::new().fg(app.theme.text))
+            .alignment(Alignment::Center);
         f.render_widget(msg, area);
         return;
     }
@@ -84,7 +88,10 @@ pub fn draw(f: &mut Frame, app: &App, now: i64) {
 
     let Some(s) = &app.snapshot else {
         let msg = app.error.clone().unwrap_or_else(|| "loading…".to_string());
-        f.render_widget(Paragraph::new(msg).style(Style::new().fg(DIM)), body);
+        f.render_widget(
+            Paragraph::new(msg).style(Style::new().fg(app.theme.dim)),
+            body,
+        );
         return;
     };
     let derived = match &app.derived {
@@ -92,25 +99,27 @@ pub fn draw(f: &mut Frame, app: &App, now: i64) {
         None => Cow::Owned(DerivedStats::from_snapshot(s, now)),
     };
     let tip = match (mode, app.tab) {
-        (Mode::Compact, _) => panels::compact_card(f, body, s, &derived, now, app.hover),
-        (_, Tab::Overview) => overview(f, body, s, &derived, now, mode, app.hover),
+        (Mode::Compact, _) => {
+            panels::compact_card(f, body, s, &derived, now, app.hover, &app.theme)
+        }
+        (_, Tab::Overview) => overview(f, body, s, &derived, now, mode, app.hover, &app.theme),
         (_, Tab::Repos) => {
-            panels::repos_tab(f, body, s, &derived, app.scroll);
+            panels::repos_tab(f, body, s, &derived, app.scroll, &app.theme);
             None
         }
         (_, Tab::Activity) => {
-            panels::activity(f, body, s, now, app.scroll);
+            panels::activity(f, body, s, now, app.scroll, &app.theme);
             None
         }
     };
     // Drawn last so it floats above every panel.
     if let Some(tip) = tip {
-        draw_tooltip(f, &tip);
+        draw_tooltip(f, &tip, &app.theme);
     }
 }
 
 // Rounded popup just above the hovered cell (below it near the top), kept on screen.
-fn draw_tooltip(f: &mut Frame, tip: &Tooltip) {
+fn draw_tooltip(f: &mut Frame, tip: &Tooltip, theme: &Theme) {
     let screen = f.area();
     let w = (tip.text.width() as u16 + 4).min(screen.width);
     let h = 3.min(screen.height);
@@ -126,10 +135,11 @@ fn draw_tooltip(f: &mut Frame, tip: &Tooltip) {
     let area = Rect::new(x, y, w, h);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(ACCENT));
+        .border_style(Style::new().fg(theme.accent));
     f.render_widget(Clear, area);
     f.render_widget(
         Paragraph::new(tip.text.clone())
+            .style(Style::new().fg(theme.text))
             .alignment(Alignment::Center)
             .block(block),
         area,
@@ -138,7 +148,9 @@ fn draw_tooltip(f: &mut Frame, tip: &Tooltip) {
 
 // Title row: name, tab hints on wide layouts, and the status marker on the right.
 fn draw_title(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
-    let accent = Style::new().fg(ACCENT).add_modifier(Modifier::BOLD);
+    let accent = Style::new()
+        .fg(app.theme.accent)
+        .add_modifier(Modifier::BOLD);
     let name = match &app.snapshot {
         Some(s) => format!("GITHUB · {}", s.login.to_uppercase()),
         None => "GITHUB".to_string(),
@@ -157,7 +169,7 @@ fn draw_title(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
             let style = if tab == app.tab {
                 accent
             } else {
-                Style::new().fg(DIM)
+                Style::new().fg(app.theme.dim)
             };
             spans.push(Span::styled(format!("[{}] {label}  ", i + 1), style));
         }
@@ -170,12 +182,13 @@ fn draw_title(f: &mut Frame, area: Rect, app: &App, mode: Mode) {
         Status::Offline(age) => format!("offline · cached {age} ago"),
     };
     let right = Paragraph::new(status)
-        .style(Style::new().fg(DIM))
+        .style(Style::new().fg(app.theme.dim))
         .alignment(Alignment::Right);
     f.render_widget(right, area);
 }
 
 // Overview tab: summary + heatmap on top, then (Full) languages and repos, then activity.
+#[allow(clippy::too_many_arguments)]
 fn overview(
     f: &mut Frame,
     body: Rect,
@@ -184,22 +197,23 @@ fn overview(
     now: i64,
     mode: Mode,
     hover: Option<(u16, u16)>,
+    theme: &Theme,
 ) -> Option<Tooltip> {
     // 11 rows: border, month labels, 7 weekdays, legend, border.
     let [top, rest] = Layout::vertical([Constraint::Length(11), Constraint::Min(0)]).areas(body);
     let [sum, heat] = Layout::horizontal([Constraint::Length(28), Constraint::Min(0)]).areas(top);
-    panels::summary(f, sum, s, d);
-    let tip = panels::heatmap_panel(f, heat, s, hover);
+    panels::summary(f, sum, s, d, theme);
+    let tip = panels::heatmap_panel(f, heat, s, hover, theme);
     if mode == Mode::Full {
         let [mid, bottom] =
             Layout::vertical([Constraint::Length(8), Constraint::Min(0)]).areas(rest);
         let [langs, repos] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(mid);
-        panels::languages(f, langs, d);
-        panels::top_repos(f, repos, s, d);
-        panels::activity(f, bottom, s, now, 0);
+        panels::languages(f, langs, d, theme);
+        panels::top_repos(f, repos, s, d, theme);
+        panels::activity(f, bottom, s, now, 0, theme);
     } else {
-        panels::activity(f, rest, s, now, 0);
+        panels::activity(f, rest, s, now, 0, theme);
     }
     tip
 }

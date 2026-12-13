@@ -1,6 +1,7 @@
 //! Contribution calendar widget: GitHub-style squares, 7 weekday rows by one column per week.
 
 use crate::model::Day;
+use crate::theme::Theme;
 use chrono::Datelike;
 use ratatui::{
     buffer::Buffer,
@@ -15,28 +16,18 @@ use ratatui::{
 // and a 1/3-row gap on top, so tiles read as evenly spaced squares. Kitty, foot and
 // WezTerm draw sextants themselves, pixel exact, independent of the font.
 pub const TILE: [&str; 2] = ["\u{1fb39}", "\u{1fb13}"];
-// Hovered tile color; recoloring the tile keeps the highlight on the square itself,
-// unlike a cell background, which would frame the tile unevenly.
-pub const HOVER_FG: Color = Color::Rgb(0xff, 0xff, 0xff);
 
 pub struct Heatmap<'a> {
     pub weeks: &'a [Vec<Day>],
     pub cell_w: u16,
     // Mouse position in terminal cells, if any.
     pub hover: Option<(u16, u16)>,
+    pub theme: &'a Theme,
 }
 
 // Maps a contribution level (0..=4, higher clamps) to its palette color.
-pub fn level_color(level: u8) -> Color {
-    const PALETTE: [(u8, u8, u8); 5] = [
-        (0x33, 0x3d, 0x4d),
-        (0x24, 0x4a, 0x6b),
-        (0x2f, 0x76, 0xa8),
-        (0x5a, 0xa9, 0xe6),
-        (0xcf, 0xe8, 0xff),
-    ];
-    let (r, g, b) = PALETTE[level.min(4) as usize];
-    Color::Rgb(r, g, b)
+pub fn level_color(theme: &Theme, level: u8) -> Color {
+    theme.levels[level.min(4) as usize]
 }
 
 // Returns the newest weeks that fit in avail_cols at cell_w columns each.
@@ -97,11 +88,11 @@ pub fn tooltip_text(day: &Day) -> Line<'static> {
 }
 
 // "Less" + one tile per level + "More" legend under the calendar.
-pub fn legend(dim: Style) -> Line<'static> {
+pub fn legend(theme: &Theme, dim: Style) -> Line<'static> {
     let mut spans = vec![Span::styled("Less ", dim)];
     for level in 0..=4 {
         for g in TILE {
-            spans.push(Span::styled(g, Style::new().fg(level_color(level))));
+            spans.push(Span::styled(g, Style::new().fg(level_color(theme, level))));
         }
     }
     spans.push(Span::styled("More", dim));
@@ -123,9 +114,9 @@ impl Widget for Heatmap<'_> {
                     continue;
                 }
                 let fg = if hovered == Some(day.date) {
-                    HOVER_FG
+                    self.theme.highlight
                 } else {
-                    level_color(day.level)
+                    level_color(self.theme, day.level)
                 };
                 for (i, cx) in (x..(x + self.cell_w).min(area.right())).enumerate() {
                     let symbol = TILE.get(i).copied().unwrap_or(" ");
@@ -160,8 +151,8 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
 
-    // Renders the calendar into a w x 7 buffer.
-    fn draw(weeks: &[Vec<Day>], w: u16, hover: Option<(u16, u16)>) -> Buffer {
+    // Renders the calendar into a w x 7 buffer using the given theme.
+    fn draw_with(weeks: &[Vec<Day>], w: u16, hover: Option<(u16, u16)>, theme: &Theme) -> Buffer {
         let mut term = Terminal::new(TestBackend::new(w, 7)).unwrap();
         term.draw(|f| {
             f.render_widget(
@@ -169,12 +160,18 @@ mod tests {
                     weeks,
                     cell_w: 2,
                     hover,
+                    theme,
                 },
                 f.area(),
             )
         })
         .unwrap();
         term.backend().buffer().clone()
+    }
+
+    // Renders the calendar into a w x 7 buffer using the default theme.
+    fn draw(weeks: &[Vec<Day>], w: u16, hover: Option<(u16, u16)>) -> Buffer {
+        draw_with(weeks, w, hover, &Theme::default())
     }
 
     #[test]
@@ -185,9 +182,10 @@ mod tests {
 
     #[test]
     fn level_color_clamps() {
-        assert_eq!(level_color(0), Color::Rgb(0x33, 0x3d, 0x4d));
-        assert_eq!(level_color(4), Color::Rgb(0xcf, 0xe8, 0xff));
-        assert_eq!(level_color(9), level_color(4));
+        let theme = Theme::default();
+        assert_eq!(level_color(&theme, 0), Color::Rgb(0x33, 0x3d, 0x4d));
+        assert_eq!(level_color(&theme, 4), Color::Rgb(0xcf, 0xe8, 0xff));
+        assert_eq!(level_color(&theme, 9), level_color(&theme, 4));
     }
 
     #[test]
@@ -209,24 +207,26 @@ mod tests {
 
     #[test]
     fn heatmap_draws_squares_with_gap() {
+        let theme = Theme::default();
         let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
         let buf = draw(&weeks, 4, None);
         // Both columns carry the tile in the same color; the gap is inside the glyphs.
         assert_eq!(buf[(0, 0)].symbol(), TILE[0]);
         assert_eq!(buf[(1, 0)].symbol(), TILE[1]);
-        assert_eq!(buf[(0, 0)].fg, level_color(0));
-        assert_eq!(buf[(1, 3)].fg, level_color(3));
+        assert_eq!(buf[(0, 0)].fg, level_color(&theme, 0));
+        assert_eq!(buf[(1, 3)].fg, level_color(&theme, 3));
         assert_eq!(buf[(2, 4)].symbol(), TILE[0]);
-        assert_eq!(buf[(3, 4)].fg, level_color(4));
+        assert_eq!(buf[(3, 4)].fg, level_color(&theme, 4));
         assert_eq!(buf[(0, 0)].bg, Color::Reset);
     }
 
     #[test]
     fn heatmap_partial_first_week_aligns_by_weekday() {
+        let theme = Theme::default();
         // Wednesday start: only rows 3..=6 hold days.
         let part: Vec<Day> = week(sunday(2026, 12, 6))[3..].to_vec();
         let buf = draw(&[part], 4, None);
-        assert_eq!(buf[(0, 3)].fg, level_color(3));
+        assert_eq!(buf[(0, 3)].fg, level_color(&theme, 3));
         assert_eq!(buf[(0, 0)].symbol(), " ");
     }
 
@@ -247,13 +247,26 @@ mod tests {
 
     #[test]
     fn hovered_cell_gets_highlight() {
+        let theme = Theme::default();
         let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
         let buf = draw(&weeks, 4, Some((3, 4)));
         // The tile itself lights up; no background box around it.
-        assert_eq!(buf[(2, 4)].fg, HOVER_FG);
-        assert_eq!(buf[(3, 4)].fg, HOVER_FG);
+        assert_eq!(buf[(2, 4)].fg, theme.highlight);
+        assert_eq!(buf[(3, 4)].fg, theme.highlight);
         assert_eq!(buf[(2, 4)].bg, Color::Reset);
-        assert_eq!(buf[(0, 4)].fg, level_color(4));
+        assert_eq!(buf[(0, 4)].fg, level_color(&theme, 4));
+    }
+
+    #[test]
+    fn custom_theme_colors_heatmap_and_hover() {
+        let mut custom = Theme::from_seed((0xd9, 0x4b, 0x5f));
+        custom.highlight = Color::Rgb(0xfe, 0xdc, 0xba);
+        let weeks = vec![week(sunday(2026, 11, 29)), week(sunday(2026, 12, 6))];
+        let buf = draw_with(&weeks, 4, Some((3, 4)), &custom);
+        assert_eq!(buf[(0, 0)].fg, custom.levels[0]);
+        assert_eq!(buf[(0, 4)].fg, custom.levels[4]);
+        assert_eq!(buf[(2, 4)].fg, custom.highlight);
+        assert_ne!(custom.levels[4], Theme::default().levels[4]);
     }
 
     #[test]
